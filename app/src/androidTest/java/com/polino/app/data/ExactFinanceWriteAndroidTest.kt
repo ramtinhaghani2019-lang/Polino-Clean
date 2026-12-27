@@ -220,18 +220,32 @@ class ExactFinanceWriteAndroidTest {
             assertEquals(2,installment.monthCount)
             assertEquals(accountId,installment.accountId)
             assertEquals(listOf(sentinel),repository.getAll()) // no historical ledger
-            // The real installment section is a ModalBottomSheet on the
-            // API35 fixture. It has a Close sheet action, not the debt
-            // route's "بازگشت" text. Use only its actual displayed semantics
-            // and wait for dismissal before touching the Management route.
+            // The creation uses a nested sheet. Durable Room insertion
+            // can precede its asynchronous refresh/dismissal; wait for its
+            // actual save form to disappear and the saved row to be shown.
+            val creationSave = hasText("ذخیره قسط") and hasClickAction()
             val closeSheet = hasContentDescription("Close sheet") and hasClickAction()
             val actualBack = hasText("بازگشت") and hasClickAction()
-            if (composeRule.onAllNodes(closeSheet).fetchSemanticsNodes().isNotEmpty()) {
-                locate(closeSheet,"Close installment sheet").performClick()
-                composeRule.waitUntil(15000) { composeRule.onAllNodes(closeSheet).fetchSemanticsNodes().isEmpty() }
-            } else {
-                locate(actualBack,"Actual installment back").performClick()
-                composeRule.waitUntil(15000) { composeRule.onAllNodes(actualBack).fetchSemanticsNodes().isEmpty() }
+            try {
+                composeRule.waitUntil(20000) {
+                    composeRule.onAllNodes(creationSave).fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodes(hasText("synthetic loan")).fetchSemanticsNodes().isNotEmpty()
+                }
+                requireText("synthetic loan")
+                if (composeRule.onAllNodes(closeSheet).fetchSemanticsNodes().isNotEmpty()) {
+                    // Scrim covers the full screen; a center touch may hit the
+                    // overlapping sheet content. Use its actual accessible
+                    // OnClick action rather than a guessed coordinate.
+                    locate(closeSheet,"Close installment sheet").performSemanticsAction(SemanticsActions.OnClick) { close ->
+                        assertTrue("Actual Close sheet action did not report success", close())
+                    }
+                    composeRule.waitUntil(20000) { composeRule.onAllNodes(closeSheet).fetchSemanticsNodes().isEmpty() }
+                } else {
+                    locate(actualBack,"Actual installment back").performClick()
+                    composeRule.waitUntil(20000) { composeRule.onAllNodes(actualBack).fetchSemanticsNodes().isEmpty() }
+                }
+            } catch (e: Throwable) {
+                throw AssertionError(diagnostics("Saved installment form/section dismissal"),e)
             }
             requireText("مدیریت مالی")
             tap("محاسبه دنگی");requireText("جمع کل هزینه‌ها")
