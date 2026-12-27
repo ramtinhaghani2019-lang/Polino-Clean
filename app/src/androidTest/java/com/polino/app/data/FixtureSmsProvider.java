@@ -42,6 +42,37 @@ public final class FixtureSmsProvider extends ContentProvider {
         };
     }
 
+    private static Object[][] strictRows() {
+        return new Object[][] {
+            {101L, "FIXTURE-BANK", "واریز مبلغ ۲٬۵۰۰٬۰۰۰ تومان. مانده: ۱۲٬۰۰۰٬۰۰۰ تومان", RECEIVED + 101000L, SENT + 101000L},
+            {102L, "FIXTURE-BANK", "واریز ۱٬۰۰۰ ریال", RECEIVED + 102000L, SENT + 102000L},
+            {103L, "FIXTURE-BANK", "واریز ۱۰۱ ریال", RECEIVED + 103000L, SENT + 103000L},
+            {104L, "FIXTURE-BANK", "واریز ۱.۵ تومان", RECEIVED + 104000L, SENT + 104000L},
+            {105L, "FIXTURE-BANK", "انتقال واریز ۱۰۰ تومان", RECEIVED + 105000L, SENT + 105000L},
+            {106L, "FIXTURE-BANK", "واریز ۱۰۰ تومان و ۲۰۰ تومان", RECEIVED + 106000L, SENT + 106000L},
+            {107L, "FIXTURE-BANK", "واریز 1,23 تومان", RECEIVED + 107000L, SENT + 107000L},
+            {108L, "FIXTURE-BANK", "برداشت -100 تومان", RECEIVED + 108000L, SENT + 108000L},
+            {109L, "FIXTURE-BANK", "واریز +100 تومان", RECEIVED + 109000L, SENT + 109000L},
+            {110L, "FIXTURE-BANK", "واریز 1 234 تومان", RECEIVED + 110000L, SENT + 110000L},
+            {111L, "FIXTURE-BANK", "واریز 1e3 تومان", RECEIVED + 111000L, SENT + 111000L},
+            {112L, "FIXTURE-BANK", "پرداخت ناموفق 100 تومان", RECEIVED + 112000L, SENT + 112000L},
+            {113L, "FIXTURE-BANK", "واریز 100.0 تومان", RECEIVED + 113000L, SENT + 113000L},
+            {114L, "FIXTURE-INFO", "واریز 100 تومان", RECEIVED + 114000L, SENT + 114000L},
+            {115L, "FIXTURE-RULE", "خاص برداشت 100 تومان", RECEIVED + 115000L, SENT + 115000L},
+            {116L, "FIXTURE-BANK", "مانده حساب شما: ۲٬۰۰۰ تومان", RECEIVED + 116000L, SENT + 116000L},
+            {117L, "FIXTURE-BANK", "واریز 1. تومان", RECEIVED + 117000L, SENT + 117000L},
+            {118L, "FIXTURE-BANK", "واریز 1,000٬000 تومان", RECEIVED + 118000L, SENT + 118000L},
+            {119L, "FIXTURE-BANK", "واریز 9223372036854775808 تومان", RECEIVED + 119000L, SENT + 119000L},
+            {120L, "FIXTURE-BANK", "100 تومان", RECEIVED + 120000L, SENT + 120000L},
+            {121L, "FIXTURE-BANK", "انتقال 100 تومان", RECEIVED + 121000L, SENT + 121000L},
+            {122L, "FIXTURE-BANK", "واریز 100 تومان و 1,23 تومان", RECEIVED + 122000L, SENT + 122000L},
+            {123L, "FIXTURE-BANK", "واریز ۱۲‌۳۴ تومان", RECEIVED + 123000L, SENT + 123000L},
+            {124L, "FIXTURE-BANK", "واریز 1~234 تومان", RECEIVED + 124000L, SENT + 124000L},
+            {125L, "FIXTURE-BANK", "برداشت مبلغ ۳۵۰٬۰۰۰ تومان از کارت شما انجام شد. مانده حساب: ۱٬۰۰۰٬۰۰۰ تومان", RECEIVED + 125000L, SENT + 125000L},
+            {126L, "FIXTURE-BANK", "واریز 0 تومان", RECEIVED + 126000L, SENT + 126000L}
+        };
+    }
+
     @Override public Cursor query(Uri uri, String[] projection, String selection,
                                   String[] selectionArgs, String sortOrder) {
         verifyCaller();
@@ -81,7 +112,7 @@ public final class FixtureSmsProvider extends ContentProvider {
             if ("exact-wrong-row".equals(path)) { c.addRow(rows()[0]); return c; }
             if ("exact-duplicate".equals(path)) { c.addRow(rows()[0]); c.addRow(rows()[0]); return c; }
             if ("projection".equals(path)) return new MatrixCursor(new String[]{"_id","address","body","date"});
-            if (!Arrays.asList("complete","exact-stale","fail-second-page","partial-live","nonfinancial").contains(path))
+            if (!Arrays.asList("complete","exact-stale","fail-second-page","partial-live","nonfinancial","strict-financial").contains(path))
                 throw new IllegalArgumentException("Unknown exact fixture");
             if ("partial-live".equals(path) && requested > 0L && requested <= 2001L) {
                 c.addRow(new Object[]{requested,SENDER,BODY,RECEIVED,SENT}); return c;
@@ -89,6 +120,10 @@ public final class FixtureSmsProvider extends ContentProvider {
             if ("nonfinancial".equals(path)) {
                 if (requested == 10L) c.addRow(new Object[]{10L,SENDER,"Fixture ordinary",RECEIVED,SENT});
                 if (requested == 11L) c.addRow(new Object[]{11L,SENDER,"100 تومان",RECEIVED,SENT});
+                return c;
+            }
+            if ("strict-financial".equals(path)) {
+                for (Object[] row : strictRows()) if (((Long) row[0]) == requested) c.addRow(row);
                 return c;
             }
             for (Object[] row : rows()) {
@@ -144,6 +179,14 @@ public final class FixtureSmsProvider extends ContentProvider {
         if ("nonfinancial".equals(path)) {
             if ((!exact || sent == SENT) && after < 10L) c.addRow(new Object[]{10L,SENDER,"Fixture ordinary",RECEIVED,SENT});
             if ((!exact || sent == SENT) && after < 11L) c.addRow(new Object[]{11L,SENDER,"100 تومان",RECEIVED,SENT});
+            return c;
+        }
+        if ("strict-financial".equals(path)) {
+            for (Object[] row : strictRows()) {
+                if (((Long) row[0]) <= after) continue;
+                if (exact && ((Long) row[4]) != sent) continue;
+                c.addRow(row);
+            }
             return c;
         }
         if (!Arrays.asList("complete","exact-stale","fail-second-page").contains(path))

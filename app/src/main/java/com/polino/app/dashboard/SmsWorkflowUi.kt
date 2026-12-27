@@ -39,7 +39,7 @@ internal fun smsBlockMessage(block: SmsCoordinatorBlock): String = when (block) 
 internal fun smsScanMessage(report: SmsScanReport): String {
     val c = report.counts
     val summary = "${persianNumber(c.recorded)} ثبت جدید • ${persianNumber(c.pending)} نیازمند بررسی • " +
-        "${persianNumber(c.handled)} قبلاً رسیدگی شده • ${persianNumber(c.nonFinancial)} غیرمالی • ${persianNumber(c.rejected)} ناموفق"
+        "${persianNumber(c.handled)} قبلاً رسیدگی شده • ${persianNumber(c.nonFinancial)} غیرمالی یا غیرقابل تشخیص • ${persianNumber(c.rejected)} ناموفق"
     val ending = when(val end = report.end) {
         SmsScanEnd.Complete -> "بررسی تا پایان محدوده خوانده‌شده انجام شد."
         is SmsScanEnd.Bounded -> "بررسی کامل نشده است؛ برای ادامه دکمه ادامه بررسی را بزنید."
@@ -67,6 +67,11 @@ private fun reasonText(reason: SmsReviewReason?): String = when(reason) {
     SmsReviewReason.ROUTE_ACCOUNT_MISSING -> "حساب مقصد معتبر نیست."
     SmsReviewReason.ROUTE_CATEGORY_MISSING -> "دسته لازم وجود ندارد."
     SmsReviewReason.UNPARSEABLE -> "مبلغ یا جهت با اطلاعات فعلی قابل تشخیص نیست."
+    SmsReviewReason.AMOUNT_MALFORMED -> "قالب کامل مبلغ معتبر نیست؛ ثبت حدسی مجاز نیست."
+    SmsReviewReason.AMOUNT_AMBIGUOUS -> "چند مبلغ یا عبارت عددی نامطمئن وجود دارد؛ مبلغ تراکنش یکتا نیست."
+    SmsReviewReason.AMOUNT_NOT_REPRESENTABLE -> "مبلغ دقیق در دفتر کلِ تومان صحیح قابل نمایش نیست؛ گردکردن مجاز نیست."
+    SmsReviewReason.DIRECTION_AMBIGUOUS -> "جهت تراکنش قطعی نیست یا با الگوی موجود تناقض دارد."
+    SmsReviewReason.FINANCIAL_STATUS_UNCLEAR -> "وضعیت موفقیت تراکنش روشن نیست؛ ثبت خودکار انجام نشد."
     else -> "این مورد برای تصمیم صریح شما نگهداری شده است."
 }
 private fun smsDate(millis: Long): String = DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(millis))
@@ -172,6 +177,7 @@ internal fun SmsPendingReviewDialog(workflow: SmsWorkflow,onClose:()->Unit,onLed
                         Text("حساب: ${current.accountName ?: "نامشخص"}")
                     }
                     Text("تعداد سوابق مشابه: ${persianNumber(current.historicalCount)}")
+                    if (!current.canRecordSeparately) Text("ثبت جداگانه غیرفعال است؛ مبلغ و جهت دقیق لازم است. می‌توانید مورد را نگه دارید یا رد کنید. ثبت دستی مستقل فقط با مبلغ دقیق و قابل نمایش مجاز است.")
                     if(confirmedAction==null) {
                         Button(onClick={confirmedAction=SmsPendingAction.RECORD_SEPARATELY},
                             enabled=!busy && current.canRecordSeparately,modifier=Modifier.fillMaxWidth()) { Text("ثبت جداگانه") }

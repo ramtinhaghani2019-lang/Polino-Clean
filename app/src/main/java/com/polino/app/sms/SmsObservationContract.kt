@@ -7,10 +7,10 @@ import com.polino.app.data.smsPatternKeywords
 import java.util.Locale
 
 /**
- * Stage 130 isolated contract. Not connected to scan/receiver, storage, schema,
- * settings, permissions, export, or the ledger. It cannot authorize a write.
- * A caller in a later stage must review/persist provenance and recheck all
- * authoritative inputs inside a database transaction before insertion.
+ * Pure observation contract, now used through the Stage133 atomic coordinator.
+ * Stage134 financial evidence requires whole-token exact amount and direction.
+ * This pure assessment cannot itself authorize a write; the gate must recheck
+ * authoritative inputs, source proof and provenance inside a Room transaction.
  */
 internal enum class SmsReviewReason {
     PROVIDER_READ_UNAVAILABLE, ROUTING_READ_UNAVAILABLE, LEDGER_READ_UNAVAILABLE,
@@ -19,7 +19,8 @@ internal enum class SmsReviewReason {
     DUPLICATE_PROVIDER_KEY, PROVIDER_IDENTITY_CHANGED, PENDING_REVIEW,
     PROVENANCE_INCONSISTENT, LEDGER_INCONSISTENT,
     ROUTE_ACCOUNT_CONFLICT, ROUTE_ACCOUNT_MISSING, ROUTE_CATEGORY_MISSING, PATTERN_CONFLICT,
-    UNPARSEABLE, POSSIBLE_HISTORICAL_MATCH
+    UNPARSEABLE, AMOUNT_MALFORMED, AMOUNT_AMBIGUOUS, AMOUNT_NOT_REPRESENTABLE,
+    DIRECTION_AMBIGUOUS, FINANCIAL_STATUS_UNCLEAR, POSSIBLE_HISTORICAL_MATCH
 }
 
 internal enum class SmsReadFailure { UNAVAILABLE, INVALID_PROJECTION, DENIED, FAILED }
@@ -204,17 +205,20 @@ internal fun financialEvidence(row: SmsProviderObservation, rules: SmsRoutingRea
     if (!row.valid()) return SmsFinancialEvidence(false, blocked = review(SmsReviewReason.INVALID_OBSERVATION))
     val matches = matchedPatterns(rules.patterns, row.sender, row.body)
     val outcomes = matches.map { it.isFinancial to (it.isFinancial && it.isIncome) }.toSet()
-    if (outcomes.size > 1)
-        return SmsFinancialEvidence(matches.any { it.isFinancial } && parseSmsAmount(row.body)?.let { it > 0L } == true,
-            blocked = review(SmsReviewReason.PATTERN_CONFLICT))
     if (matches.isNotEmpty() && matches.none { it.isFinancial })
         return SmsFinancialEvidence(false, blocked = SmsObservationDecision.ExplicitNonFinancialRule)
-    val parsed = parseBankSms(row.sender, row.body)
-    val amount = if (matches.isNotEmpty()) parseSmsAmount(row.body) else parsed?.amount
-    if (amount == null || amount <= 0L)
+    val exactAmount = strictSmsAmount(row.body)
+    if (outcomes.size > 1)
+        return SmsFinancialEvidence(matches.any { it.isFinancial } && exactAmount.positiveProven,
+            blocked = review(SmsReviewReason.PATTERN_CONFLICT))
+    val direction = strictSmsDirection(row.body, matches.firstOrNull()?.isIncome)
+    if (!direction.financialSignal)
         return SmsFinancialEvidence(false, blocked = review(SmsReviewReason.UNPARSEABLE))
-    val income = matches.firstOrNull()?.isIncome ?: parsed?.income
-        ?: return SmsFinancialEvidence(false, blocked = review(SmsReviewReason.UNPARSEABLE))
+    val recognized = exactAmount.positiveProven
+    exactAmount.blocked?.let { return SmsFinancialEvidence(recognized, blocked = review(it)) }
+    direction.blocked?.let { return SmsFinancialEvidence(recognized, blocked = review(it)) }
+    val amount = exactAmount.amount ?: return SmsFinancialEvidence(false, blocked = review(SmsReviewReason.UNPARSEABLE))
+    val income = direction.income ?: return SmsFinancialEvidence(recognized, blocked = review(SmsReviewReason.DIRECTION_AMBIGUOUS))
     val sender = row.sender.normalizeSender()
     val destinations = rules.accountLinks.filter {
         val link = it.sender.normalizeSender()

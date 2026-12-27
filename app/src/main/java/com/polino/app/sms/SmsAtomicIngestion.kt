@@ -7,9 +7,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 
 /**
- * Stage133B internal, unused gate. No production caller, key lifecycle or provider query
- * is activated. The caller must pass a freshly observed provider row and a local
- * trusted signer. The gate recomputes proof, then reads authoritative Room values
+ * Stage133 atomic gate, connected through the exact-source coordinator.
+ * The caller must pass a freshly observed provider row and a local trusted signer. The gate recomputes proof, then reads authoritative Room values
  * and commits exact identity + ledger together. No raw SMS/observed sender persistence.
  */
 internal enum class SmsAtomicRejection {
@@ -146,7 +145,10 @@ internal class SmsAtomicIngestion(private val db: PolinoDatabase, private val si
                     SmsReviewReason.PENDING_REVIEW -> SmsAtomicResult.Pending(decision.reason)
                     SmsReviewReason.UNPARSEABLE -> SmsAtomicResult.NotFinancial
                     SmsReviewReason.PATTERN_CONFLICT, SmsReviewReason.ROUTE_ACCOUNT_CONFLICT,
-                    SmsReviewReason.ROUTE_ACCOUNT_MISSING, SmsReviewReason.POSSIBLE_HISTORICAL_MATCH -> {
+                    SmsReviewReason.ROUTE_ACCOUNT_MISSING, SmsReviewReason.POSSIBLE_HISTORICAL_MATCH,
+                    SmsReviewReason.AMOUNT_MALFORMED, SmsReviewReason.AMOUNT_AMBIGUOUS,
+                    SmsReviewReason.AMOUNT_NOT_REPRESENTABLE, SmsReviewReason.DIRECTION_AMBIGUOUS,
+                    SmsReviewReason.FINANCIAL_STATUS_UNCLEAR -> {
                         if (!financialEvidence(row, state.routes()).recognizedPositive)
                             SmsAtomicResult.NotFinancial
                         else {
