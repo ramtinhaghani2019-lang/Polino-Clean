@@ -2,7 +2,7 @@ name: Polino Android Build
 
 on:
   push:
-    branches: [ "main", "master", "phase1-dev", "phase2-dev" ]
+    branches: [ "main", "master", "phase1-dev", "phase2-dev", "polino/safety-123" ]
   pull_request:
   workflow_dispatch:
 
