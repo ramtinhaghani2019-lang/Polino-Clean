@@ -1,23 +1,27 @@
 package com.polino.app.data
 
 import android.content.Context
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
-import androidx.test.uiautomator.Until
 import com.polino.app.BuildConfig
 import com.polino.app.MainActivity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
+@OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class PaymentUiTest {
+    @get:Rule val composeRule = createEmptyComposeRule()
     @Test
     fun realManagementButtonsWriteOneLedgerEntryEach() = runBlocking {
         assertTrue(BuildConfig.DEBUG)
@@ -34,19 +38,43 @@ class PaymentUiTest {
         repository.addInstallment(installment)
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
 
-        fun tap(label: String) {
-            // Search visible label and scroll the Compose list if necessary.
-            repeat(8) {
-                val found = device.wait(Until.findObject(By.text(label)), 1600)
-                if (found != null) {
-                    found.click()
-                    device.waitForIdle()
-                    return
+        fun requireText(label: String) {
+            try {
+                composeRule.waitUntil(10000) {
+                    composeRule.onAllNodes(hasText(label)).fetchSemanticsNodes().isNotEmpty()
                 }
-                device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
-                    device.displayWidth / 2, device.displayHeight / 3, 18)
+            } catch (e: Throwable) {
+                val tree = java.io.ByteArrayOutputStream()
+                device.dumpWindowHierarchy(tree)
+                android.util.Log.e("PolinoPaymentUi", "Missing screen label: $label\n" + tree.toString("UTF-8"))
+                throw e
             }
-            fail("Visible control not found: $label")
+        }
+
+        fun tap(label: String) {
+            val matcher = hasText(label) and hasClickAction()
+            composeRule.waitForIdle()
+            if (composeRule.onAllNodes(matcher).fetchSemanticsNodes().isEmpty()) {
+                // Use the real Compose lazy-list semantics to reveal the clickable control.
+                val count = composeRule.onAllNodes(hasScrollAction()).fetchSemanticsNodes().size
+                for (i in count - 1 downTo 0) {
+                    try {
+                        composeRule.onAllNodes(hasScrollAction())[i].performScrollToNode(matcher)
+                    } catch (_: AssertionError) {
+                        // A different list may own the requested row.
+                    } catch (_: IllegalStateException) {
+                        // Overlay or layout changed; inspect remaining scroll containers.
+                    }
+                    if (composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()) break
+                }
+            }
+            try {
+                composeRule.onNode(matcher).assertExists().performClick()
+            } catch (e: AssertionError) {
+                composeRule.onRoot(useUnmergedTree = true).printToLog("PolinoPaymentUi")
+                throw e
+            }
+            composeRule.waitForIdle()
         }
 
         suspend fun awaitState(description: String, condition: suspend () -> Boolean) {
@@ -67,19 +95,22 @@ class PaymentUiTest {
                 device.findObject(By.res(pkg, "permission_deny_button"))?.click()
             }
             tap("مدیریت")
+            requireText("مدیریت مالی")
             tap("طلب و بدهی")
+            requireText("طلب از دیگران")
             tap("تسویه")
             awaitState("debt settlement") {
                 repository.getDebts().single { it.id == debt.id }.settled
             }
-            assertNotNull("Settled state is visible", device.wait(Until.findObject(By.text("تسویه شد")), 5000))
+            requireText("تسویه شد")
             tap("بازگشت")
+            requireText("مدیریت مالی")
             tap("اقساط")
             tap("پرداخت قسط")
             awaitState("installment payment") {
                 repository.getInstallments().single { it.id == installment.id }.paidCount == 1
             }
-            assertNotNull("Paid state is visible", device.wait(Until.findObject(By.text("تمام شد")), 5000))
+            requireText("تمام شد")
         }
         val rows = repository.getAll()
         assertEquals(2, rows.size)
