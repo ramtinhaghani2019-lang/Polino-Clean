@@ -28,6 +28,8 @@ jobs:
       - name: Install Android SDK 37
         run: sdkmanager --channel=3 "platforms;android-37.0" "build-tools;36.0.0"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Self-test the Android evidence gate
+        run: python3 -m unittest discover -s ci -p test_verify_android_results.py -v
       - name: Enable KVM group permissions on disposable runner
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -40,7 +42,29 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: ./gradlew --no-daemon --stacktrace :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.polino.app.data.${{ matrix.scenario }}
+          script: |
+            adb -s emulator-5554 shell getprop ro.build.version.sdk > "$RUNNER_TEMP/polino-api-before.txt"
+            test "$(tr -d '\r\n' < "$RUNNER_TEMP/polino-api-before.txt")" = "${{ matrix.api }}"
+            ./gradlew --no-daemon --stacktrace :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.polino.app.data.${{ matrix.scenario }}
+            adb -s emulator-5554 shell getprop ro.build.version.sdk > "$RUNNER_TEMP/polino-api-after.txt"
+            test "$(tr -d '\r\n' < "$RUNNER_TEMP/polino-api-after.txt")" = "${{ matrix.api }}"
+      - name: Require actual scoped XML and device API evidence
+        if: always()
+        env:
+          MATRIX_API: ${{ matrix.api }}
+          MATRIX_SCENARIO: ${{ matrix.scenario }}
+        run: |
+          set -euo pipefail
+          mkdir -p app/build/outputs/androidTest-results/connected/debug
+          for marker in before after; do
+            if [ -f "$RUNNER_TEMP/polino-api-$marker.txt" ]; then
+              cp "$RUNNER_TEMP/polino-api-$marker.txt" "app/build/outputs/androidTest-results/connected/debug/ci-api-$marker.txt"
+            fi
+          done
+          python3 ci/verify_android_results.py --api "$MATRIX_API" --scenario "$MATRIX_SCENARIO" \
+            --results app/build/outputs/androidTest-results/connected/debug \
+            --api-before "$RUNNER_TEMP/polino-api-before.txt" --api-after "$RUNNER_TEMP/polino-api-after.txt" \
+            2>&1 | tee app/build/outputs/androidTest-results/connected/debug/ci-evidence-gate.txt
       - name: Upload instrumentation results
         if: always()
         uses: actions/upload-artifact@v4
