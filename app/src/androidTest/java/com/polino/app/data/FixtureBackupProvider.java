@@ -19,6 +19,8 @@ import java.nio.charset.StandardCharsets;
  */
 public final class FixtureBackupProvider extends DocumentsProvider {
     public static final String SAF_FIXTURE_JSON = "[{\"backupVersion\":4,\"transactions\":0,\"accounts\":0,\"categories\":0,\"recurring\":0,\"goals\":0,\"installments\":0,\"debts\":0,\"tasks\":0,\"events\":0,\"assets\":0,\"sms_patterns\":0,\"cheque_reminders\":0,\"account_sms_senders\":0,\"plans\":0,\"notes\":0,\"budgets\":0,\"sms_provenance_v1\":1},{\"type\":\"smsProvenance\",\"namespace\":\"stage132b_saf\",\"providerRowId\":6,\"receivedMillis\":1762300000000,\"sentMillis\":null,\"proof\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"status\":\"DISMISSED\",\"transactionId\":null}]";
+    public static final String REPORTS_V4 = "[{\"backupVersion\":4,\"transactions\":0,\"accounts\":0,\"categories\":1,\"recurring\":0,\"goals\":0,\"installments\":0,\"debts\":0,\"tasks\":0,\"events\":0,\"assets\":0,\"sms_patterns\":0,\"cheque_reminders\":0,\"account_sms_senders\":0,\"plans\":0,\"notes\":0,\"budgets\":1,\"sms_provenance_v1\":1},{\"type\":\"category\",\"name\":\"Reports synthetic\",\"isIncome\":false,\"isInvestment\":false,\"parentId\":null,\"iconKey\":\"\",\"colorArgb\":0},{\"type\":\"budget\",\"yearMonth\":\"1405-07\",\"category\":\"Reports synthetic\",\"limitAmount\":725},{\"type\":\"smsProvenance\",\"namespace\":\"reports_fixture_tombstone\",\"providerRowId\":7,\"receivedMillis\":1762300000000,\"sentMillis\":null,\"proof\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"status\":\"RECORDED\",\"transactionId\":\"fixture-deleted\"}]";
+    public static final String REPORTS_LEGACY = "[{\"id\":\"fixture-deleted\",\"title\":\"synthetic prohibited resurrection\",\"amount\":77,\"income\":false,\"category\":\"سایر\",\"accountId\":\"main\",\"dateMillis\":1762300000000}]";
     private static final String TAG = "PolinoFixtureProvider";
     private static final String[] ROOTS = {
         Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE,
@@ -48,9 +50,31 @@ public final class FixtureBackupProvider extends DocumentsProvider {
         return cursor;
     }
 
-    private static boolean isFile(String id) { return "valid".equals(id) || "malformed".equals(id); }
+    private static boolean isFile(String id) {
+        return "valid".equals(id) || "malformed".equals(id) || "reports-v4".equals(id) ||
+               "reports-legacy".equals(id) || "reports-future".equals(id);
+    }
+    private static String displayName(String id) {
+        switch (id) {
+            case "valid": return "p132b-good.json";
+            case "malformed": return "p132b-bad.json";
+            case "reports-v4": return "p135-reports-v4.json";
+            case "reports-legacy": return "p135-reports-legacy.json";
+            case "reports-future": return "p135-reports-future.json";
+            default: throw new IllegalArgumentException("Unknown synthetic document");
+        }
+    }
     private static byte[] fileBytes(String id) {
-        return (SAF_FIXTURE_JSON + ("malformed".equals(id) ? " trailing" : "")).getBytes(StandardCharsets.UTF_8);
+        final String text;
+        switch (id) {
+            case "valid": text = SAF_FIXTURE_JSON; break;
+            case "malformed": text = SAF_FIXTURE_JSON + " trailing"; break;
+            case "reports-v4": text = REPORTS_V4; break;
+            case "reports-legacy": text = REPORTS_LEGACY; break;
+            case "reports-future": text = "[{\"backupVersion\":99}]"; break;
+            default: throw new IllegalArgumentException("Unknown synthetic document");
+        }
+        return text.getBytes(StandardCharsets.UTF_8);
     }
 
     private static void addDoc(MatrixCursor cursor, String id) throws FileNotFoundException {
@@ -58,7 +82,7 @@ public final class FixtureBackupProvider extends DocumentsProvider {
         if (!root && !isFile(id)) throw new FileNotFoundException("Unknown synthetic document");
         MatrixCursor.RowBuilder row = cursor.newRow();
         row.add(Document.COLUMN_DOCUMENT_ID, id);
-        row.add(Document.COLUMN_DISPLAY_NAME, root ? "Polino Test Fixtures" : "valid".equals(id) ? "p132b-good.json" : "p132b-bad.json");
+        row.add(Document.COLUMN_DISPLAY_NAME, root ? "Polino Test Fixtures" : displayName(id));
         row.add(Document.COLUMN_MIME_TYPE, root ? Document.MIME_TYPE_DIR : "application/json");
         row.add(Document.COLUMN_FLAGS, 0);
         row.add(Document.COLUMN_SIZE, root ? 0L : (long) fileBytes(id).length);
@@ -80,6 +104,9 @@ public final class FixtureBackupProvider extends DocumentsProvider {
         MatrixCursor cursor = new MatrixCursor(projection == null ? DOCS : projection);
         addDoc(cursor, "valid");
         addDoc(cursor, "malformed");
+        addDoc(cursor, "reports-v4");
+        addDoc(cursor, "reports-legacy");
+        addDoc(cursor, "reports-future");
         Log.d(TAG, "queryChildren synthetic count=" + cursor.getCount());
         return cursor;
     }

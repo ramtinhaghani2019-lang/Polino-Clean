@@ -68,10 +68,7 @@ import com.polino.app.data.DebtEntity
 import com.polino.app.data.expenseCategoryNames
 import com.polino.app.data.MoneyTransaction
 import com.polino.app.data.TransactionRepository
-import com.polino.app.data.BackupData
-import com.polino.app.data.fullBackupToJson
-import com.polino.app.data.parseBackup
-import com.polino.app.data.parseLegacyTransactions
+import com.polino.app.backup.BackupSheet
 import com.polino.app.data.nextJalaliYearMonth
 import kotlinx.coroutines.launch
 
@@ -90,7 +87,7 @@ fun ReportsScreen(onBack: () -> Unit) {
     var error by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
     var showBudgetDialog by remember { mutableStateOf(false) }
-    var pendingImportText by remember { mutableStateOf<String?>(null) }
+    var showBackupSheet by remember { mutableStateOf(false) }
     var debts by remember { mutableStateOf<List<DebtEntity>>(emptyList()) }
     var showExportSheet by remember { mutableStateOf(false) }
     var pendingExport by remember {
@@ -116,33 +113,6 @@ fun ReportsScreen(onBack: () -> Unit) {
 
     LaunchedEffect(selectedYearMonth) {
         budgets = budgetRepository.getBudgets(selectedYearMonth)
-    }
-
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                runCatching {
-                    val data = BackupData(
-                        transactions = transactionRepository.getAll(),
-                        budgets = budgetRepository.getAllBudgets(),
-                        categories = transactionRepository.getCategories(),
-                        accounts = transactionRepository.getAccounts(),
-                        recurring = transactionRepository.getRecurring(),
-                        goals = transactionRepository.getGoals(),
-                        accountSmsSenders = transactionRepository.getAccountSmsLinks(),
-                        installments = transactionRepository.getInstallments(),
-                        plans = transactionRepository.getPlans(),
-                        notes = transactionRepository.getNotes()
-                    )
-                    context.contentResolver.openOutputStream(uri)?.use { stream ->
-                        stream.write(fullBackupToJson(data).toByteArray(Charsets.UTF_8))
-                    } ?: throw IllegalStateException("no output stream")
-                }.onSuccess { info = "پشتیبان‌گیری کامل انجام شد." }
-                    .onFailure { error = "پشتیبان‌گیری ناموفق بود. دوباره تلاش کنید." }
-            }
-        }
     }
 
     val csvExportLauncher = rememberLauncherForActivityResult(
@@ -228,97 +198,6 @@ fun ReportsScreen(onBack: () -> Unit) {
                     .onFailure { error = "خروجی اکسل ناموفق بود. دوباره تلاش کنید." }
             }
         }
-    }
-
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val text = runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        stream.readBytes().toString(Charsets.UTF_8)
-                    } ?: ""
-                }.getOrDefault("")
-                if (parseBackup(text) == null && parseLegacyTransactions(text).isEmpty()) {
-                    error = "فایلی برای بازیابی پیدا نشد یا خراب است."
-                } else {
-                    pendingImportText = text
-                }
-            }
-        }
-    }
-
-    if (pendingImportText != null) {
-        val text = pendingImportText!!
-        val backup = parseBackup(text)
-        AlertDialog(
-            onDismissRequest = { pendingImportText = null },
-            shape = RoundedCornerShape(28.dp),
-            containerColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF1E1438) else MaterialTheme.colorScheme.surface,
-            title = { Text("بازیابی از فایل", fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    if (backup != null) {
-                        "بازیابی شود؟ ${backup.transactions.size} تراکنش، " +
-                            "${backup.budgets.size} بودجه، ${backup.categories.size} دسته، " +
-                            "${backup.accounts.size} حساب، ${backup.recurring.size} تکرارشونده، " +
-                            "${backup.installments.size} قسط و ${backup.goals.size} هدف. داده‌های هم‌شناسه با نسخه فایل جایگزین می‌شوند."
-                    } else {
-                        val imported = parseLegacyTransactions(text)
-                        "بازیابی شود؟ ${imported.size} تراکنش. تراکنش‌های هم‌شناسه جایگزین می‌شوند."
-                    }
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val confirmedText = pendingImportText
-                    pendingImportText = null
-                    if (confirmedText != null) {
-                        scope.launch {
-                            val confirmedBackup = parseBackup(confirmedText)
-                            if (confirmedBackup != null) {
-                                runCatching {
-                                    confirmedBackup.accounts.forEach { transactionRepository.upsertAccount(it) }
-                                    confirmedBackup.accountSmsSenders.forEach {
-                                        transactionRepository.upsertAccountSmsSender(it)
-                                    }
-                                    confirmedBackup.transactions.forEach { transactionRepository.upsert(it) }
-                                    confirmedBackup.categories.forEach {
-                                        transactionRepository.addCategory(it.name, it.isIncome)
-                                    }
-                                    confirmedBackup.recurring.forEach { transactionRepository.addRecurring(it) }
-                                    confirmedBackup.goals.forEach { transactionRepository.addGoal(it) }
-                                    confirmedBackup.installments.forEach { transactionRepository.addInstallment(it) }
-                                    confirmedBackup.budgets.forEach {
-                                        budgetRepository.setBudget(it.yearMonth, it.category, it.limitAmount)
-                                    }
-                                    transactions = transactionRepository.getAll()
-                                    accounts = transactionRepository.getAccounts()
-                                    categories = transactionRepository.getCategories()
-                                    budgets = budgetRepository.getBudgets(selectedYearMonth)
-                                }.onSuccess {
-                                    info = "بازیابی کامل انجام شد: ${confirmedBackup.transactions.size} تراکنش، " +
-                                        "${confirmedBackup.budgets.size} بودجه، ${confirmedBackup.categories.size} دسته، " +
-                                        "${confirmedBackup.accounts.size} حساب، ${confirmedBackup.recurring.size} تکرارشونده، " +
-                                        "${confirmedBackup.installments.size} قسط، ${confirmedBackup.goals.size} هدف."
-                                }.onFailure { error = "بازیابی ناموفق بود. دوباره تلاش کنید." }
-                            } else {
-                                val imported = parseLegacyTransactions(confirmedText)
-                                runCatching {
-                                    imported.forEach { transactionRepository.upsert(it) }
-                                    transactions = transactionRepository.getAll()
-                                }.onSuccess { info = "${imported.size} تراکنش بازیابی شد." }
-                                    .onFailure { error = "بازیابی ناموفق بود. دوباره تلاش کنید." }
-                            }
-                        }
-                    }
-                }) { Text("بازیابی") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingImportText = null }) { Text("انصراف") }
-            }
-        )
     }
 
     val monthTransactionsAll = transactionsInMonth(transactions, selectedYearMonth)
@@ -724,13 +603,11 @@ fun ReportsScreen(onBack: () -> Unit) {
             }
             item { Text("پشتیبان‌گیری", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface) }
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = { exportLauncher.launch("polino-backup.json") }) {
-                        Text("خروجی JSON")
-                    }
-                    Button(onClick = { importLauncher.launch(arrayOf("application/json")) }) {
-                        Text("بازیابی از فایل")
-                    }
+                Button(
+                    onClick = { showBackupSheet = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("پشتیبان کامل و بازیابی")
                 }
             }
             item {
@@ -768,6 +645,27 @@ fun ReportsScreen(onBack: () -> Unit) {
                     showBudgetDialog = false
                 }
             }
+        )
+    }
+
+    if (showBackupSheet) {
+        BackupSheet(
+            transactionRepository = transactionRepository,
+            budgetRepository = budgetRepository,
+            onRestored = {
+                scope.launch {
+                    runCatching {
+                        transactions = transactionRepository.getAll()
+                        accounts = transactionRepository.getAccounts()
+                        categories = transactionRepository.getCategories()
+                        debts = transactionRepository.getDebts()
+                        budgets = budgetRepository.getBudgets(selectedYearMonth)
+                    }.onFailure {
+                        error = "بارگذاری اطلاعات گزارش پس از بازیابی ناموفق بود. دوباره تلاش کنید."
+                    }
+                }
+            },
+            onDismiss = { showBackupSheet = false }
         )
     }
 

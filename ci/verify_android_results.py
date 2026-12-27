@@ -38,6 +38,9 @@ EXPECTED = {
     "PaymentUiTest": (
         "realManagementButtonsWriteOneLedgerEntryEach",
     ),
+    "ReportsBackupSafetyUiTest": (
+        "realReportsBackupRouteRejectsInvalidAndProtectedLegacyAndExportsV4",
+    ),
     "SmsAtomicIngestionRoomTest": (
         "lateInsertAndExactCasFailuresRollbackThenFreshReviewSucceeds",
         "pendingReviewRejectsStaleProofRoutingHistoryAndNeverAttachesOldLedger",
