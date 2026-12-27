@@ -77,11 +77,15 @@ private val manualV3PublishMonitor = Any()
  * Neither temporary file nor lock matches the listed-backup pattern.
  * No fallback to a non-atomic operation.
  */
-internal fun writeVerifiedManualV3(context: Context, data: CompleteBackupV3, createdMillis: Long): File {
+internal fun writeVerifiedManualV3(context: Context, data: CompleteBackupV3, createdMillis: Long): File =
+    writeVerifiedV3File(backupDir(context), "polino-v3-backup-", data, createdMillis)
+
+internal fun writeVerifiedV3File(directory: File, prefix: String, data: CompleteBackupV3, createdMillis: Long): File {
+    require(prefix in setOf("polino-v3-backup-", "polino-v3-auto-backup-"))
     require(validateStandaloneV3(data).isEmpty()) { "invalid standalone backup" }
     val encoded = (encodeCompleteBackupV3(data) as? CompleteV3Result.Accepted<String>)?.value
         ?: error("invalid backup")
-    val directory = backupDir(context)
+    require(directory.isDirectory || directory.mkdirs())
     val temporary = File.createTempFile(".polino-v3-", ".pending", directory)
     try {
         FileOutputStream(temporary).use { stream ->
@@ -96,7 +100,10 @@ internal fun writeVerifiedManualV3(context: Context, data: CompleteBackupV3, cre
                 val lock = channel.lock()
                 try {
                     for (i in 0L..999L) {
-                        val file = File(directory, "polino-v3-backup-${Math.addExact(createdMillis, i)}.json")
+                        val stamp = Math.addExact(createdMillis, i)
+                        if (prefix == "polino-v3-auto-backup-" && epochDay(stamp) != epochDay(createdMillis))
+                            error("no unique same-day filename")
+                        val file = File(directory, "$prefix$stamp.json")
                         if (Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
                         // ATOMIC_MOVE is deliberately the only publication method.
                         // Existing target checks are safe against all app V3 writers

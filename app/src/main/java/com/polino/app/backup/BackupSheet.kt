@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -168,10 +169,11 @@ internal fun BackupSheet(
 
     fun refreshFiles() {
         scope.launch {
-            runCatching { pruneDocumentsAutoBackups(context, System.currentTimeMillis()) }
+            // Listing is read-only: retention follows successful verified automatic publication.
             val manual = runCatching { listBackupFiles(context) }.getOrDefault(emptyList())
             val auto = listDocumentsAutoBackups(context)
-            files = mergeBackupLists(manual, auto)
+            val privateV3 = withContext(Dispatchers.IO) { listPrivateAutoV3Backups(context) }
+            files = mergeBackupLists(manual, auto, privateV3)
         }
     }
 
@@ -451,13 +453,13 @@ internal fun BackupSheet(
                 modifier = Modifier.fillMaxWidth()
             )
             Text(
-                "پشتیبان‌گیری خودکار روزانه در پوشه Documents/PolinoBackups فعال است؛ " +
-                    "پشتیبان‌های خودکار قدیمی‌تر از ۷ روز خودکار حذف می‌شوند. " +
-                    "پشتیبان‌های دستی در حافظه داخلی برنامه‌اند و هرگز خودکار حذف نمی‌شوند.",
+                "پشتیبان خودکار کامل نسخهٔ ۳ در حافظه خصوصی برنامه و خارج از پشتیبان‌گیری ابری سیستم نگهداری می‌شود؛ با حذف برنامه از بین می‌رود. " +
+                    "پشتیبان خودکار ناقص نسخهٔ ۲ در Documents/PolinoBackups (اندروید ۱۰ به بالا) همچنان برقرار است. " +
+                    "حذف خودکار نسخه‌های قدیمی‌تر از ۷ روز فقط پس از وجود فایل معتبر همان روز انجام می‌شود؛ پشتیبان‌های دستی حذف خودکار نمی‌شوند.",
                 style = MaterialTheme.typography.bodySmall,
                 color = SheetMuted
             )
-            Text("پشتیبان خودکار فعلاً نسخهٔ ۲ و ناقص است؛ پشتیبان دستی نسخهٔ ۳ شامل ۱۶ جدول داده است. " +
+            Text("پشتیبان کامل خصوصی خودکار و پشتیبان دستی نسخهٔ ۳ شامل ۱۶ جدول داده‌اند. خودکارِ Documents نسخهٔ ۲ و ناقص است. " +
                 "نسخهٔ ۳ در نسخه‌های قدیمی برنامه قابل خواندن نیست. تنظیمات، کلیدها و مجوزهای گوشی در فایل نیستند؛ ثبت بودجه جداگانه است.",
                 style = MaterialTheme.typography.bodySmall, color = SheetMuted)
             Text(V2_COVERAGE_NOTICE, style = MaterialTheme.typography.bodySmall, color = SheetMuted)
@@ -495,7 +497,7 @@ internal fun BackupSheet(
             } else {
                 files.forEach { listed ->
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().testTag("backup-row-${listed.info.name}"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -509,7 +511,8 @@ internal fun BackupSheet(
                             Text(
                                 backupDisplaySize(listed.info.sizeBytes) +
                                     when {
-                                        listed.isAuto -> " • خودکار، نسخهٔ ۲ ناقص"
+                                        listed.isPrivateV3 -> " • خودکار خصوصی، نسخهٔ ۳"
+                                        listed.isAuto -> " • خودکار Documents، نسخهٔ ۲ ناقص"
                                         listed.info.name.startsWith("polino-v3-backup-") -> " • دستی، نسخهٔ ۳"
                                         else -> " • دستی، نسخهٔ قدیمی"
                                     },
@@ -517,7 +520,7 @@ internal fun BackupSheet(
                                 color = SheetMuted
                             )
                         }
-                        IconButton(onClick = {
+                        if (!listed.isPrivateV3) IconButton(onClick = {
                             val uri = listed.documentUri
                             if (uri != null) {
                                 shareUri(uri)
@@ -534,6 +537,8 @@ internal fun BackupSheet(
                                     if (uri != null) {
                                         context.contentResolver.openInputStream(uri)?.use(::readBackupImportText)
                                             ?: throw IllegalStateException("missing input")
+                                    } else if (listed.isPrivateV3) {
+                                        privateAutoV3File(context, listed.info.name).inputStream().use(::readBackupImportText)
                                     } else {
                                         File(backupDir(context), listed.info.name).inputStream().use(::readBackupImportText)
                                     }
