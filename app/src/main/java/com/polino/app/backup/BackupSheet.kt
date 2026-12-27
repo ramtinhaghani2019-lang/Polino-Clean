@@ -54,18 +54,47 @@ import com.polino.app.data.BackupData
 import com.polino.app.data.BudgetRepository
 import com.polino.app.data.TransactionRepository
 import com.polino.app.data.fullBackupToJson
-import com.polino.app.data.parseBackup
-import com.polino.app.data.parseLegacyTransactions
+import com.polino.app.data.BackupFormat
+import com.polino.app.data.BackupImport
+import com.polino.app.data.BackupImportIssue
+import com.polino.app.data.inspectBackupImport
+import com.polino.app.data.readBackupImportText
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val SheetDark = Color(0xFF1E1438)
 private val SheetMuted = Color(0xFFB3ACD6)
 private val SheetPurple = Color(0xFFA855F7)
 private val SheetGreen = Color(0xFF64C0AB)
+
+private const val V2_COVERAGE_NOTICE =
+    "پشتیبان نسخهٔ ۲ همهٔ اطلاعات را شامل نمی‌شود: بدهی و طلب، کارها، رویدادها، دارایی‌ها، " +
+        "الگوهای پیامک و یادآورهای چک در فایل ذخیره نمی‌شوند. " +
+        "در بازیابی فعلی، رنگ، آیکون، والد و نوع سرمایه‌گذاری دسته‌ها حفظ نمی‌شوند؛ " +
+        "دسته‌های موجود هم جایگزین نمی‌شوند. بازیابی فعلی یک عملیات یکپارچهٔ بازگشت‌پذیر نیست."
+
+private fun rejectedBackupMessage(rejected: BackupImport.Rejected): String {
+    val detail = when (rejected.issue) {
+        BackupImportIssue.MALFORMED -> "ساختار فایل یا پایان آن معتبر نیست."
+        BackupImportIssue.UNSUPPORTED_VERSION -> "نسخهٔ پشتیبان پشتیبانی نمی‌شود."
+        BackupImportIssue.INVALID_MARKER -> "نشانگر نسخه یا ساختار ردیف‌ها معتبر نیست."
+        BackupImportIssue.UNKNOWN_TYPE -> "نوعی از داده‌های فایل پشتیبانی نمی‌شود."
+        BackupImportIssue.UNKNOWN_FIELD -> "فیلدی ناشناخته در فایل وجود دارد."
+        BackupImportIssue.REQUIRED_FIELD -> "فیلد ضروری یک ردیف وجود ندارد."
+        BackupImportIssue.INVALID_VALUE -> "مقدار یا محدودهٔ یک فیلد معتبر نیست."
+        BackupImportIssue.DUPLICATE -> "شناسه، کلید یا اتصال تکراری یا مبهم است."
+        BackupImportIssue.NO_STABLE_ID -> "شناسهٔ مطمئن رکورد وجود ندارد؛ برای جلوگیری از ثبت تکراری، ورود این فایل ممکن نیست."
+        BackupImportIssue.TOO_LARGE -> "حجم فایل بیش از حد مجاز است."
+    }
+    val location = rejected.row?.let { " ردیف $it." } ?: ""
+    return "$detail$location بازیابی انجام نشد و هیچ داده‌ای از این فایل وارد نشد."
+}
 
 /**
  * ورق «پشتیبان‌گیری و بازیابی» عین ورق پرگار: فهرست یکپارچه تاریخ‌دار
@@ -91,7 +120,8 @@ internal fun BackupSheet(
     var files by remember { mutableStateOf<List<ListedBackup>>(emptyList()) }
     var message by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    var pendingRestoreText by remember { mutableStateOf<String?>(null) }
+    var pendingRestore by remember { mutableStateOf<BackupImport.Accepted?>(null) }
+    var restoreBusy by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var pendingExport by remember {
         mutableStateOf<Pair<ExportRange, ExportContent>?>(null)
@@ -159,60 +189,80 @@ internal fun BackupSheet(
                 writeBackupFile(context, fullBackupToJson(data), System.currentTimeMillis())
             }.onSuccess {
                 refreshFiles()
-                message = "پشتیبان جدید ساخته شد."
+                message = "پشتیبان نسخهٔ ۲ برای بخش‌های پشتیبانی‌شده ساخته شد؛ همهٔ داده‌ها را شامل نمی‌شود."
             }.onFailure {
                 error = "ساخت پشتیبان ناموفق بود. دوباره تلاش کنید."
             }
         }
     }
 
-    fun applyRestore(text: String) {
-        val backup = parseBackup(text)
-        val legacy = if (backup == null) parseLegacyTransactions(text) else emptyList()
-        if (backup == null && legacy.isEmpty()) {
-            error = "فایلی برای بازیابی پیدا نشد یا خراب است."
-            return
-        }
+    fun applyRestore(accepted: BackupImport.Accepted) {
+        if (restoreBusy || accepted.recordCount == 0) return
+        restoreBusy = true
+        error = ""
+        message = ""
         scope.launch {
-            runCatching {
-                if (backup != null) {
+            try {
+                val backup = accepted.data
+                if (accepted.format == BackupFormat.V2) {
                     backup.accounts.forEach { transactionRepository.upsertAccount(it) }
-                    backup.accountSmsSenders.forEach {
-                        transactionRepository.upsertAccountSmsSender(it)
-                    }
+                    backup.accountSmsSenders.forEach { transactionRepository.upsertAccountSmsSender(it) }
                     backup.transactions.forEach { transactionRepository.upsert(it) }
-                    backup.categories.forEach {
-                        transactionRepository.addCategory(it.name, it.isIncome)
-                    }
+                    backup.categories.forEach { transactionRepository.addCategory(it.name, it.isIncome) }
                     backup.recurring.forEach { transactionRepository.addRecurring(it) }
                     backup.goals.forEach { transactionRepository.addGoal(it) }
                     backup.installments.forEach { transactionRepository.addInstallment(it) }
                     backup.plans.forEach { transactionRepository.addPlan(it) }
                     backup.notes.forEach { transactionRepository.addNote(it) }
-                    backup.budgets.forEach {
-                        budgetRepository.setBudget(it.yearMonth, it.category, it.limitAmount)
-                    }
+                    backup.budgets.forEach { budgetRepository.setBudget(it.yearMonth, it.category, it.limitAmount) }
                 } else {
-                    legacy.forEach { transactionRepository.upsert(it) }
+                    backup.transactions.forEach { transactionRepository.upsert(it) }
                 }
-            }.onSuccess {
                 onRestored()
-                message = if (backup != null) {
-                    "بازیابی کامل انجام شد: ${backup.transactions.size} تراکنش."
+                message = if (accepted.format == BackupFormat.V2) {
+                    "ورود بخش‌های پشتیبانی‌شده پایان یافت: ${backup.transactions.size} تراکنش در فایل. " +
+                        "محدودیت‌های نسخهٔ ۲ و دسته‌ها همچنان برقرار است."
                 } else {
-                    "بازیابی انجام شد: ${legacy.size} تراکنش."
+                    "ورود ${backup.transactions.size} تراکنش پایان یافت."
                 }
-            }.onFailure {
-                error = "بازیابی ناموفق بود. دوباره تلاش کنید."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = "بازیابی به خطا رسید؛ ممکن است فقط بخشی از داده‌ها وارد شده باشد. " +
+                    "پیش از تلاش دوباره، داده‌ها را بررسی کنید."
+            } finally {
+                restoreBusy = false
             }
         }
     }
 
-    fun queueRestore(text: String) {
-        if (parseBackup(text) == null && parseLegacyTransactions(text).isEmpty()) {
-            error = "فایلی برای بازیابی پیدا نشد یا خراب است."
-        } else {
-            pendingRestoreText = text
+    /** All file sources use one strict classifier, and confirmation reuses its result. */
+    fun queueRestore(read: () -> String) {
+        if (restoreBusy) return
+        restoreBusy = true
+        pendingRestore = null
+        error = ""
+        message = ""
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { inspectBackupImport(read()) }
+                when (result) {
+                    is BackupImport.Rejected -> error = rejectedBackupMessage(result)
+                    is BackupImport.Accepted -> {
+                        if (result.recordCount == 0) {
+                            error = "در فایل رکوردی برای ورود وجود ندارد؛ داده‌ای وارد نشد."
+                        } else {
+                            pendingRestore = result
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = "فایل خوانده نشد، رمزگذاری UTF-8 معتبر نیست یا حجم بیش از حد مجاز است؛ داده‌ای وارد نشد."
+            } finally {
+                restoreBusy = false
+            }
         }
     }
 
@@ -220,13 +270,9 @@ internal fun BackupSheet(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            scope.launch {
-                val text = runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        stream.readBytes().toString(Charsets.UTF_8)
-                    } ?: ""
-                }.getOrDefault("")
-                queueRestore(text)
+            queueRestore {
+                context.contentResolver.openInputStream(uri)?.use(::readBackupImportText)
+                    ?: throw IllegalStateException("missing input")
             }
         }
     }
@@ -261,7 +307,7 @@ internal fun BackupSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!restoreBusy) onDismiss() },
         sheetState = sheetState,
         containerColor = SheetDark
     ) {
@@ -286,6 +332,8 @@ internal fun BackupSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = SheetMuted
             )
+            Text(V2_COVERAGE_NOTICE, style = MaterialTheme.typography.bodySmall, color = SheetMuted)
+            if (restoreBusy) Text("در حال بررسی یا ورود فایل…", color = SheetMuted)
             if (message.isNotEmpty()) {
                 Text(message, style = MaterialTheme.typography.bodyMedium, color = SheetGreen)
             }
@@ -338,18 +386,16 @@ internal fun BackupSheet(
                         Button(
                             onClick = {
                                 val uri = listed.documentUri
-                                if (uri != null) {
-                                    scope.launch {
-                                        queueRestore(readDocumentsBackupText(context, uri))
+                                queueRestore {
+                                    if (uri != null) {
+                                        context.contentResolver.openInputStream(uri)?.use(::readBackupImportText)
+                                            ?: throw IllegalStateException("missing input")
+                                    } else {
+                                        File(backupDir(context), listed.info.name).inputStream().use(::readBackupImportText)
                                     }
-                                } else {
-                                    val file = File(backupDir(context), listed.info.name)
-                                    val text = runCatching {
-                                        file.readText(Charsets.UTF_8)
-                                    }.getOrDefault("")
-                                    queueRestore(text)
                                 }
                             },
+                            enabled = !restoreBusy,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = SheetGreen,
                                 contentColor = Color.Black
@@ -362,6 +408,7 @@ internal fun BackupSheet(
             }
             Button(
                 onClick = { createBackup() },
+                enabled = !restoreBusy,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp),
@@ -372,6 +419,7 @@ internal fun BackupSheet(
             }
             OutlinedButton(
                 onClick = { pickFileLauncher.launch(arrayOf("application/json", "*/*")) },
+                enabled = !restoreBusy,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp),
@@ -392,6 +440,7 @@ internal fun BackupSheet(
             Spacer(Modifier.height(4.dp))
             Button(
                 onClick = onDismiss,
+                enabled = !restoreBusy,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp),
@@ -403,47 +452,39 @@ internal fun BackupSheet(
         }
     }
 
-    if (pendingRestoreText != null) {
-        val text = pendingRestoreText!!
-        val backup = parseBackup(text)
+    pendingRestore?.let { accepted ->
+        val backup = accepted.data
         AlertDialog(
-            onDismissRequest = { pendingRestoreText = null },
+            onDismissRequest = { pendingRestore = null },
             shape = RoundedCornerShape(28.dp),
             containerColor = SheetDark,
             title = { Text("بازیابی از فایل", fontWeight = FontWeight.Bold) },
             text = {
-                Text(
-                    if (backup != null) {
-                        "بازیابی شود؟ ${backup.transactions.size} تراکنش، " +
-                            "${backup.budgets.size} بودجه، ${backup.categories.size} دسته، " +
-                            "${backup.accounts.size} حساب، ${backup.recurring.size} تکرارشونده، " +
-                            "${backup.installments.size} قسط، ${backup.goals.size} هدف و " +
-                            "${backup.plans.size} برنامه و ${backup.notes.size} یادداشت. " +
-                            "داده‌های هم‌شناسه با نسخه فایل جایگزین می‌شوند."
-                    } else {
-                        val imported = parseLegacyTransactions(text)
-                        "بازیابی شود؟ ${imported.size} تراکنش. " +
-                            "تراکنش‌های هم‌شناسه جایگزین می‌شوند."
-                    }
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        if (accepted.format == BackupFormat.V2) {
+                            "ورود بخش‌های نسخهٔ ۲: ${backup.transactions.size} تراکنش، " +
+                                "${backup.budgets.size} بودجه، ${backup.categories.size} دسته، " +
+                                "${backup.accounts.size} حساب، ${backup.accountSmsSenders.size} اتصال سرشماره، " +
+                                "${backup.recurring.size} تکرارشونده، ${backup.installments.size} قسط، " +
+                                "${backup.goals.size} هدف، ${backup.plans.size} برنامه و ${backup.notes.size} یادداشت. " +
+                                "رکوردهای هم‌شناسه در بخش‌های قابل ورود ممکن است جایگزین شوند. " +
+                                V2_COVERAGE_NOTICE
+                        } else {
+                            "ورود ${backup.transactions.size} تراکنش با شناسهٔ معتبر؛ " +
+                                "فقط تراکنش‌های هم‌شناسه جایگزین می‌شوند."
+                        }
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val confirmedText = pendingRestoreText
-                    pendingRestoreText = null
-                    if (confirmedText != null) {
-                        applyRestore(confirmedText)
-                    }
-                }) {
-                    Text("بازیابی")
-                }
+                    pendingRestore = null
+                    applyRestore(accepted)
+                }) { Text("بازیابی") }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    pendingRestoreText = null
-                }) {
-                    Text("انصراف")
-                }
+                TextButton(onClick = { pendingRestore = null }) { Text("انصراف") }
             }
         )
     }

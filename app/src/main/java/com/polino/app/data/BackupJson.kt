@@ -2,7 +2,7 @@ package com.polino.app.data
 
 import java.util.Locale
 
-/** همه بخش‌های قابل پشتیبان‌گیری پولینو در یک فایل. */
+/** بخش‌های پشتیبانی‌شده در قالب نسخهٔ ۲؛ این مدل شامل تمام داده‌های برنامه نیست. */
 internal data class BackupData(
     val transactions: List<MoneyTransaction>,
     val budgets: List<BudgetEntity>,
@@ -60,7 +60,7 @@ internal fun escapeJsonString(value: String): String = buildString {
 }
 
 /**
- * خروجی پشتیبان کامل نسخه ۲: آرایه‌ای با نشانگر نسخه در عنصر اول و
+ * خروجی بخش‌های پشتیبانی‌شدهٔ نسخه ۲: آرایه‌ای با نشانگر نسخه در عنصر اول و
  * بقیه عناصر بر اساس "type". واردکننده قدیمی (parseLegacyTransactions)
  * نشانگر و عناصر غیرتراکنش را نادیده می‌گیرد و فقط تراکنش‌ها را می‌خواند،
  * پس فایل جدید با نسخه‌های قدیمی هم سازگار است.
