@@ -39,6 +39,10 @@ class V3BackupUiTest {
         assertTrue(repository.getDebts().isEmpty())
         assertTrue(budgets.getAllBudgets().isEmpty())
 
+        // Build a legitimate fixture using the app's normal account/category
+        // initialization before recording a transaction or budget.
+        repository.getAccounts()
+        repository.getCategories()
         val sentinel = MoneyTransaction("fixture-live", "original", 345L, false, "سایر", 1762300000000L)
         repository.upsert(sentinel)
         repository.addDebt(DebtEntity("fixture-debt", "fixture-person", 50L, true))
@@ -50,8 +54,14 @@ class V3BackupUiTest {
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
 
         fun requireText(label: String, substring: Boolean = false) {
-            composeRule.waitUntil(15000) {
-                composeRule.onAllNodes(hasText(label, substring = substring)).fetchSemanticsNodes().isNotEmpty()
+            try {
+                composeRule.waitUntil(15000) {
+                    composeRule.onAllNodes(hasText(label, substring = substring)).fetchSemanticsNodes().isNotEmpty()
+                }
+            } catch (e: Throwable) {
+                val roots = composeRule.onAllNodes(isRoot(), useUnmergedTree = true)
+                val dump = (0 until roots.fetchSemanticsNodes().size).joinToString("\n") { roots[it].printToString(20) }
+                throw AssertionError("Missing UI text: $label\n$dump", e)
             }
         }
 
@@ -113,11 +123,23 @@ class V3BackupUiTest {
             requireText("مدیریت مالی")
             tap("پشتیبان‌گیری و دارایی")
             requireText("پشتیبان‌گیری و بازیابی")
-            val before = repository.captureManualBackupV3(budgets)
             val snapshotBefore = snapshot()
+            val before = repository.captureManualBackupV3(budgets)
+            assertEquals("Fixture must be a valid standalone document", emptyList<V3MergeIssue>(), validateStandaloneV3(before))
 
             tap("ایجاد پشتیبان دستی نسخهٔ ۳ (Export)")
+            // Diagnose actual publication separately from the visible success result.
+            try {
+                awaitState("verified manual file publication") {
+                    listBackupFiles(context).any { it.name.startsWith("polino-v3-backup-") }
+                }
+            } catch (e: AssertionError) {
+                val roots = composeRule.onAllNodes(isRoot(), useUnmergedTree = true)
+                val dump = (0 until roots.fetchSemanticsNodes().size).joinToString("\n") { roots[it].printToString(20) }
+                throw AssertionError("Manual V3 file was not published.\n$dump", e)
+            }
             requireText("پشتیبان دستی نسخهٔ ۳ ساخته و بازخوانی شد", substring = true)
+            composeRule.onNode(hasText("پشتیبان دستی نسخهٔ ۳ ساخته و بازخوانی شد", substring = true)).assertIsDisplayed()
             val exported = listBackupFiles(context).first { it.name.startsWith("polino-v3-backup-") }
             val file = File(backupDir(context), exported.name)
             assertEquals(before, (inspectBackupDocument(file.readText()) as BackupDocument.V3).data)

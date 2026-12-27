@@ -137,6 +137,7 @@ internal fun BackupSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val mainScroll = rememberScrollState()
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.US) }
     var files by remember { mutableStateOf<List<ListedBackup>>(emptyList()) }
     var message by remember { mutableStateOf("") }
@@ -156,6 +157,13 @@ internal fun BackupSheet(
     var showExportSheet by remember { mutableStateOf(false) }
     var pendingExport by remember {
         mutableStateOf<Pair<ExportRange, ExportContent>?>(null)
+    }
+
+    // The operator may have scrolled to an action at the bottom of the sheet.
+    // Bring its result into view; otherwise success/failure and the separate
+    // budget review can be above the visible viewport.
+    LaunchedEffect(message, error, restoreBusy) {
+        if (!restoreBusy && (message.isNotEmpty() || error.isNotEmpty())) mainScroll.scrollTo(0)
     }
 
     fun refreshFiles() {
@@ -431,7 +439,7 @@ internal fun BackupSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(mainScroll)
                 .padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
