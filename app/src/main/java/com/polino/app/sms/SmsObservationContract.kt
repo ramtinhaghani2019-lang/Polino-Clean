@@ -18,7 +18,7 @@ internal enum class SmsReviewReason {
     PROVIDER_NOT_VISIBLE, PROVIDER_TIMESTAMP_MISMATCH, MULTIPLE_PROVIDER_ROWS,
     DUPLICATE_PROVIDER_KEY, PROVIDER_IDENTITY_CHANGED, PENDING_REVIEW,
     PROVENANCE_INCONSISTENT, LEDGER_INCONSISTENT,
-    ROUTE_ACCOUNT_CONFLICT, ROUTE_ACCOUNT_MISSING, PATTERN_CONFLICT,
+    ROUTE_ACCOUNT_CONFLICT, ROUTE_ACCOUNT_MISSING, ROUTE_CATEGORY_MISSING, PATTERN_CONFLICT,
     UNPARSEABLE, POSSIBLE_HISTORICAL_MATCH
 }
 
@@ -193,6 +193,41 @@ private fun nearPositiveTime(a: Long, b: Long): Boolean =
 private fun review(reason: SmsReviewReason): SmsObservationDecision.Review =
     SmsObservationDecision.Review(reason)
 
+/** Shared evidence for the unused atomic gate: no body/sender in the result. */
+internal data class SmsFinancialEvidence(
+    val recognizedPositive: Boolean,
+    val candidate: SmsFinancialCandidate? = null,
+    val blocked: SmsObservationDecision? = null
+)
+
+internal fun financialEvidence(row: SmsProviderObservation, rules: SmsRoutingRead.Available): SmsFinancialEvidence {
+    if (!row.valid()) return SmsFinancialEvidence(false, blocked = review(SmsReviewReason.INVALID_OBSERVATION))
+    val matches = matchedPatterns(rules.patterns, row.sender, row.body)
+    val outcomes = matches.map { it.isFinancial to (it.isFinancial && it.isIncome) }.toSet()
+    if (outcomes.size > 1)
+        return SmsFinancialEvidence(matches.any { it.isFinancial } && parseSmsAmount(row.body)?.let { it > 0L } == true,
+            blocked = review(SmsReviewReason.PATTERN_CONFLICT))
+    if (matches.isNotEmpty() && matches.none { it.isFinancial })
+        return SmsFinancialEvidence(false, blocked = SmsObservationDecision.ExplicitNonFinancialRule)
+    val parsed = parseBankSms(row.sender, row.body)
+    val amount = if (matches.isNotEmpty()) parseSmsAmount(row.body) else parsed?.amount
+    if (amount == null || amount <= 0L)
+        return SmsFinancialEvidence(false, blocked = review(SmsReviewReason.UNPARSEABLE))
+    val income = matches.firstOrNull()?.isIncome ?: parsed?.income
+        ?: return SmsFinancialEvidence(false, blocked = review(SmsReviewReason.UNPARSEABLE))
+    val sender = row.sender.normalizeSender()
+    val destinations = rules.accountLinks.filter {
+        val link = it.sender.normalizeSender()
+        link.isNotBlank() && sender.contains(link)
+    }.map { it.accountId }.toSet()
+    if (destinations.size > 1)
+        return SmsFinancialEvidence(true, blocked = review(SmsReviewReason.ROUTE_ACCOUNT_CONFLICT))
+    val account = destinations.singleOrNull() ?: "main"
+    if (account !in rules.accountIds)
+        return SmsFinancialEvidence(true, blocked = review(SmsReviewReason.ROUTE_ACCOUNT_MISSING))
+    return SmsFinancialEvidence(true, SmsFinancialCandidate(amount, income, account, row.source.receivedMillis))
+}
+
 /**
  * The old time window is ONLY a review signal for previously unlinked ledger
  * rows, regardless of title. It never proves identity or silently suppresses a
@@ -228,28 +263,10 @@ internal fun assessProviderObservation(
         else SmsObservationDecision.AlreadyHandled(existing.status)
     }
 
-    val matches = matchedPatterns(rules.patterns, row.sender, row.body)
-    // Agreeing duplicate rules don't change outcome; financial/nonfinancial or
-    // direction disagreements require review, never ordered-first resolution.
-    val outcomes = matches.map { it.isFinancial to (it.isFinancial && it.isIncome) }.toSet()
-    if (outcomes.size > 1) return review(SmsReviewReason.PATTERN_CONFLICT)
-    if (matches.isNotEmpty() && matches.none { it.isFinancial })
-        return SmsObservationDecision.ExplicitNonFinancialRule
-    val parsed = parseBankSms(row.sender, row.body)
-    val amount = if (matches.isNotEmpty()) parseSmsAmount(row.body) else parsed?.amount
-    if (amount == null || amount <= 0L) return review(SmsReviewReason.UNPARSEABLE)
-    val income = matches.firstOrNull()?.isIncome ?: parsed?.income
-        ?: return review(SmsReviewReason.UNPARSEABLE)
-
-    val sender = row.sender.normalizeSender()
-    val destinations = rules.accountLinks.filter {
-        val link = it.sender.normalizeSender()
-        link.isNotBlank() && sender.contains(link)
-    }.map { it.accountId }.toSet()
-    if (destinations.size > 1) return review(SmsReviewReason.ROUTE_ACCOUNT_CONFLICT)
-    val account = destinations.singleOrNull() ?: "main"
-    if (account !in rules.accountIds) return review(SmsReviewReason.ROUTE_ACCOUNT_MISSING)
-    val candidate = SmsFinancialCandidate(amount, income, account, row.source.receivedMillis)
+    val evidence = financialEvidence(row, rules)
+    evidence.blocked?.let { return it }
+    val candidate = requireNotNull(evidence.candidate)
+    val (amount, income, account) = candidate
 
     // A prior binding from a different installation is not an authoritative
     // identity in this namespace. Treat its ledger row as historical review.

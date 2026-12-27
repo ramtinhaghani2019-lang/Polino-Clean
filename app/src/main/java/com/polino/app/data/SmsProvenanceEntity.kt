@@ -39,6 +39,13 @@ internal interface SmsProvenanceDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(rows: List<SmsProvenanceEntity>)
+
+    // Exact, status-bound CAS; a deleted or changed row is never overwritten.
+    @Query("""UPDATE sms_provenance_v1 SET status = :nextStatus, transactionId = :transactionId
+        WHERE namespace = :namespace AND providerRowId = :rowId AND receivedMillis = :received
+        AND sentMillis IS :sent AND proof = :proof AND status = 'PENDING_REVIEW' AND transactionId IS NULL""")
+    suspend fun resolvePending(namespace: String, rowId: Long, received: Long, sent: Long?,
+        proof: String, nextStatus: String, transactionId: String?): Int
 }
 
 internal suspend fun readProvenanceInTransaction(db: PolinoDatabase) =
