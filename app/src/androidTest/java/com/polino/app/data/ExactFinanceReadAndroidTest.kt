@@ -22,7 +22,6 @@ import androidx.test.uiautomator.UiObject2
 import com.polino.app.BuildConfig
 import com.polino.app.MainActivity
 import com.polino.app.dashboard.*
-import com.polino.app.sms.readProvenanceInTransaction
 import java.math.BigInteger
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
