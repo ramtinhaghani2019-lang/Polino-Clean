@@ -34,6 +34,9 @@ internal fun SmsProvenanceRecord.entity() = SmsProvenanceEntity(source.key.names
 
 @Dao
 internal interface SmsProvenanceDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM sms_provenance_v1 LIMIT 1)")
+    suspend fun hasAny(): Boolean
+
     @Query("SELECT * FROM sms_provenance_v1 ORDER BY namespace, providerRowId")
     suspend fun all(): List<SmsProvenanceEntity>
 

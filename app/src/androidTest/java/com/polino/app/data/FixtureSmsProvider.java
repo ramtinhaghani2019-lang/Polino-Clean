@@ -72,6 +72,32 @@ public final class FixtureSmsProvider extends ContentProvider {
         }
         if (!Arrays.equals(projection, OBSERVATION) || !"_id ASC".equals(sortOrder))
             throw new IllegalArgumentException("Exact observation projection/order required");
+        if ("_id = ?".equals(selection)) {
+            if (selectionArgs == null || selectionArgs.length != 1)
+                throw new IllegalArgumentException("One exact row argument required");
+            long requested = Long.parseLong(selectionArgs[0]);
+            MatrixCursor c = new MatrixCursor(OBSERVATION);
+            if ("exact-missing".equals(path)) return c;
+            if ("exact-wrong-row".equals(path)) { c.addRow(rows()[0]); return c; }
+            if ("exact-duplicate".equals(path)) { c.addRow(rows()[0]); c.addRow(rows()[0]); return c; }
+            if ("projection".equals(path)) return new MatrixCursor(new String[]{"_id","address","body","date"});
+            if (!Arrays.asList("complete","exact-stale","fail-second-page","partial-live","nonfinancial").contains(path))
+                throw new IllegalArgumentException("Unknown exact fixture");
+            if ("partial-live".equals(path) && requested > 0L && requested <= 2001L) {
+                c.addRow(new Object[]{requested,SENDER,BODY,RECEIVED,SENT}); return c;
+            }
+            if ("nonfinancial".equals(path)) {
+                if (requested == 10L) c.addRow(new Object[]{10L,SENDER,"Fixture ordinary",RECEIVED,SENT});
+                if (requested == 11L) c.addRow(new Object[]{11L,SENDER,"100 تومان",RECEIVED,SENT});
+                return c;
+            }
+            for (Object[] row : rows()) {
+                if (((Long) row[0]) != requested) continue;
+                if ("exact-stale".equals(path)) row[2] = "واریز 999 تومان";
+                c.addRow(row);
+            }
+            return c;
+        }
         boolean exact = "_id > ? AND date_sent = ?".equals(selection);
         if (!exact && !"_id > ?".equals(selection))
             throw new IllegalArgumentException("Unexpected selection");
@@ -79,6 +105,8 @@ public final class FixtureSmsProvider extends ContentProvider {
             throw new IllegalArgumentException("Unexpected arguments");
         long after = Long.parseLong(selectionArgs[0]);
         long sent = exact ? Long.parseLong(selectionArgs[1]) : 0L;
+        if ("fail-second-page".equals(path) && after >= 2L)
+            throw new SQLiteException("Synthetic later-page failure");
         if ("projection".equals(path)) return new MatrixCursor(new String[]{"_id","address","body","date"});
         MatrixCursor c = new MatrixCursor(OBSERVATION);
         if ("duplicate".equals(path)) {
@@ -106,7 +134,20 @@ public final class FixtureSmsProvider extends ContentProvider {
             }
             return c;
         }
-        if (!"complete".equals(path)) throw new IllegalArgumentException("Unknown fixture");
+        if ("partial-live".equals(path)) {
+            for (long id = 1; id <= 2001L; id++) {
+                if (id > after && (!exact || sent == SENT))
+                    c.addRow(new Object[]{id,SENDER,BODY,RECEIVED,SENT});
+            }
+            return c;
+        }
+        if ("nonfinancial".equals(path)) {
+            if ((!exact || sent == SENT) && after < 10L) c.addRow(new Object[]{10L,SENDER,"Fixture ordinary",RECEIVED,SENT});
+            if ((!exact || sent == SENT) && after < 11L) c.addRow(new Object[]{11L,SENDER,"100 تومان",RECEIVED,SENT});
+            return c;
+        }
+        if (!Arrays.asList("complete","exact-stale","fail-second-page").contains(path))
+            throw new IllegalArgumentException("Unknown fixture");
         for (Object[] row : rows()) {
             if (((Long) row[0]) <= after) continue;
             if (exact && (row[4] == null || ((Long) row[4]) != sent)) continue;

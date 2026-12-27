@@ -31,7 +31,8 @@ internal sealed class SmsProviderPage {
 internal data class SmsProviderPageRequest(
     val afterRowId: Long = 0L,
     val limit: Int = 500,
-    val exactSentMillis: Long? = null
+    val exactSentMillis: Long? = null,
+    val exactRowId: Long? = null
 )
 internal const val MAX_SMS_PROVIDER_PAGE = 2000
 // Bound aggregate in-memory message content, not only the row count.
@@ -80,11 +81,20 @@ internal suspend fun readSmsProviderPage(
     uri: Uri = SMS_INBOX_URI
 ): SmsProviderPage = withContext(Dispatchers.IO) {
     if (request.afterRowId < 0L || request.limit !in 1..MAX_SMS_PROVIDER_PAGE ||
-        (request.exactSentMillis != null && !isSmsProviderTimestampValid(request.exactSentMillis)))
+        (request.exactSentMillis != null && !isSmsProviderTimestampValid(request.exactSentMillis)) ||
+        (request.exactRowId != null && (request.exactRowId <= 0L || request.afterRowId != 0L ||
+            request.exactSentMillis != null || request.limit != 2)))
         return@withContext SmsProviderPage.Failed(SmsAdapterFailure.INVALID_REQUEST)
-    val selection = if (request.exactSentMillis == null) "_id > ?" else "_id > ? AND date_sent = ?"
-    val arguments = if (request.exactSentMillis == null) arrayOf(request.afterRowId.toString())
-        else arrayOf(request.afterRowId.toString(), request.exactSentMillis.toString())
+    val selection = when {
+        request.exactRowId != null -> "_id = ?"
+        request.exactSentMillis != null -> "_id > ? AND date_sent = ?"
+        else -> "_id > ?"
+    }
+    val arguments = when {
+        request.exactRowId != null -> arrayOf(request.exactRowId.toString())
+        request.exactSentMillis != null -> arrayOf(request.afterRowId.toString(), request.exactSentMillis.toString())
+        else -> arrayOf(request.afterRowId.toString())
+    }
     try {
         // A scoped client preserves exceptions Android transports. A generic
         // remote exception may still be collapsed to null by Binder itself;
@@ -112,7 +122,8 @@ internal suspend fun readSmsProviderPage(
                         return@withContext SmsProviderPage.Partial(rows.toList(), lastId)
                     val number = rows.size + 1
                     val id = it.requiredLong(idIndex, number)
-                    if (id <= 0L || id <= request.afterRowId)
+                    if (id <= 0L || id <= request.afterRowId ||
+                        (request.exactRowId != null && id != request.exactRowId))
                         throw InvalidProviderRow(SmsAdapterFailure.MALFORMED_ROW, number)
                     if (!seen.add(id)) throw InvalidProviderRow(SmsAdapterFailure.DUPLICATE_ROW_ID, number)
                     if (id <= lastId) throw InvalidProviderRow(SmsAdapterFailure.INVALID_ROW_ORDER, number)
@@ -151,6 +162,28 @@ internal suspend fun readSmsProviderPage(
         SmsProviderPage.Failed(SmsAdapterFailure.DENIED)
     } catch (_: Exception) {
         SmsProviderPage.Failed(SmsAdapterFailure.READ_FAILED)
+    }
+}
+
+/** Exact ID, no range/page fallback. A missing row is distinct from read failure. */
+internal sealed class SmsExactRead {
+    class Found(val row: SmsProviderObservation) : SmsExactRead() {
+        override fun toString() = "SmsExactRead.Found(redacted)"
+    }
+    object Missing : SmsExactRead()
+    data class Failed(val failure: SmsAdapterFailure) : SmsExactRead()
+}
+
+internal suspend fun readExactSmsProviderRow(
+    resolver: ContentResolver, identity: SmsIdentitySigner, rowId: Long, uri: Uri = SMS_INBOX_URI
+): SmsExactRead = when (val page = readSmsProviderPage(resolver, identity,
+    SmsProviderPageRequest(limit = 2, exactRowId = rowId), uri)) {
+    is SmsProviderPage.Failed -> SmsExactRead.Failed(page.failure)
+    is SmsProviderPage.Partial -> SmsExactRead.Failed(SmsAdapterFailure.DUPLICATE_ROW_ID)
+    is SmsProviderPage.Complete -> when (page.rows.size) {
+        0 -> SmsExactRead.Missing
+        1 -> SmsExactRead.Found(page.rows.single())
+        else -> SmsExactRead.Failed(SmsAdapterFailure.DUPLICATE_ROW_ID)
     }
 }
 
