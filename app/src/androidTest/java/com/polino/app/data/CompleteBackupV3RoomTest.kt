@@ -44,7 +44,8 @@ class CompleteBackupV3RoomTest {
             assertTrue(snapshot.tableCounts().values.all { it > 0 })
 
             // Compare the actual live SQLite schema, not just a manually claimed count.
-            assertEquals(snapshot.tableCounts().keys - "budgets", appTables(source))
+            assertEquals(snapshot.tableCounts().keys - "budgets" + SMS_PROVENANCE_V4_TABLE, appTables(source))
+            assertTrue(source.smsProvenanceDao().all().isEmpty())
             assertEquals(setOf("budgets"), appTables(sourceBudget))
             assertSchemaFields(source, sourceBudget)
 
@@ -162,7 +163,8 @@ class CompleteBackupV3RoomTest {
             "cheque_reminders" to "id title amount dueMillis settled note",
             "account_sms_senders" to "accountId sender",
             "plans" to "id title note dueMillis done",
-            "notes" to "id title body createdMillis updatedMillis"
+            "notes" to "id title body createdMillis updatedMillis",
+            SMS_PROVENANCE_V4_TABLE to "namespace providerRowId receivedMillis sentMillis proof status transactionId"
         )
         for ((table, fields) in expected) assertEquals(table, fields.split(' ').toSet(), columns(db, table))
         assertEquals(setOf("yearMonth", "category", "limitAmount"), columns(budget, "budgets"))

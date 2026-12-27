@@ -83,6 +83,7 @@ private const val V2_COVERAGE_NOTICE =
 private fun mergeIssueMessage(issues: List<V3MergeIssue>): String =
     issues.take(5).joinToString("؛ ") {
         val detail = when (it.code) {
+            V3MergeIssueCode.PROVENANCE_CONFLICT -> "تعارض هویت یا سابقهٔ حذف پیامک؛ ورود متوقف شد"
             V3MergeIssueCode.CONFLICT -> "رکورد هم‌شناسه متفاوت است"
             V3MergeIssueCode.INVALID_REFERENCE -> "اتصال به حساب یا دسته نامعتبر است"
             V3MergeIssueCode.STALE_BASELINE, V3MergeIssueCode.PLAN_ALREADY_USED -> "اطلاعات پس از بررسی تغییر کرده؛ دوباره بررسی کنید"
@@ -146,11 +147,14 @@ internal fun BackupSheet(
     var pendingRestore by remember { mutableStateOf<BackupImport.Accepted?>(null) }
     var restoreBusy by remember { mutableStateOf(false) }
     var v3Input by remember { mutableStateOf<CompleteBackupV3?>(null) }
+    var v4Metadata by remember { mutableStateOf<List<SmsProvenanceRecord>?>(null) }
+    val versionLabel = if (v4Metadata == null) "۳" else "۴"
     var v3PrimaryPlan by remember { mutableStateOf<V3PrimaryMergePlan?>(null) }
     var v3BudgetPlan by remember { mutableStateOf<V3BudgetMergePlan?>(null) }
     var v3Progress by remember { mutableStateOf(V3RestoreProgress()) }
     fun clearV3() {
         v3Input = null
+        v4Metadata = null
         v3PrimaryPlan = null
         v3BudgetPlan = null
         v3Progress = V3RestoreProgress()
@@ -172,7 +176,7 @@ internal fun BackupSheet(
             // Listing is read-only: retention follows successful verified automatic publication.
             val manual = runCatching { listBackupFiles(context) }.getOrDefault(emptyList())
             val auto = listDocumentsAutoBackups(context)
-            val privateV3 = withContext(Dispatchers.IO) { listPrivateAutoV3Backups(context) }
+            val privateV3 = withContext(Dispatchers.IO) { listPrivateAutoCompleteBackups(context) }
             files = mergeBackupLists(manual, auto, privateV3)
         }
     }
@@ -219,14 +223,14 @@ internal fun BackupSheet(
         message = ""
         scope.launch {
             try {
-                val data = transactionRepository.captureManualBackupV3(budgetRepository)
-                val issues = withContext(Dispatchers.Default) { validateStandaloneV3(data) }
-                if (issues.isNotEmpty()) {
-                    error = "پشتیبان ساخته نشد؛ داده‌های موجود نیاز به بررسی دارند. " + mergeIssueMessage(issues)
+                val data = transactionRepository.captureManualBackupV4(budgetRepository)
+                val issues = withContext(Dispatchers.Default) { validateStandaloneV4(data) }
+                if (!issues.valid) {
+                    error = "پشتیبان ساخته نشد؛ داده‌های موجود نیاز به بررسی دارند. " + mergeIssueMessage(issues.legacyIssues) + if (issues.provenanceIssues.isNotEmpty()) " سابقهٔ هویت پیامک نامعتبر است." else ""
                 } else {
-                    withContext(Dispatchers.IO) { writeVerifiedManualV3(context, data, System.currentTimeMillis()) }
+                    withContext(Dispatchers.IO) { writeVerifiedManualV4(context, data, System.currentTimeMillis()) }
                     refreshFiles()
-                    message = "پشتیبان دستی نسخهٔ ۳ ساخته و بازخوانی شد: ۱۶ جدول، شامل بودجه‌ها. نسخه‌های قدیمی برنامه فایل نسخهٔ ۳ را نمی‌خوانند."
+                    message = "پشتیبان دستی نسخهٔ ۴ ساخته و بازخوانی شد: ۱۷ جدول، شامل بودجه‌ها و سابقهٔ هویت پیامک. نسخه‌های قدیمی برنامه فایل نسخهٔ ۴ را نمی‌خوانند."
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -239,7 +243,7 @@ internal fun BackupSheet(
     fun reviewPrimary(data: CompleteBackupV3) {
         scope.launch {
             try {
-                when (val preview = transactionRepository.reviewPrimaryV3(data.primary)) {
+                when (val preview = transactionRepository.reviewPrimaryV3(data.primary, v4Metadata)) {
                     is V3MergePreview.Ready -> v3PrimaryPlan = preview.plan
                     is V3MergePreview.Rejected -> {
                         error = "ورود داده‌های اصلی انجام نشد. " + mergeIssueMessage(preview.issues)
@@ -297,7 +301,7 @@ internal fun BackupSheet(
                 when (result) {
                     is V3MergeApply.Applied -> {
                         message = if (v3Progress.complete)
-                            "ورود دو بخش نسخهٔ ۳ پایان یافت؛ بودجه‌ها: ${result.summary.newRows} جدید، ${result.summary.identical} یکسان. داده‌های قبلی جایگزین نشدند."
+                            "ورود دو بخش نسخهٔ $versionLabel پایان یافت؛ بودجه‌ها: ${result.summary.newRows} جدید، ${result.summary.identical} یکسان. داده‌های قبلی جایگزین نشدند."
                         else
                             "بودجه‌ها ثبت شدند؛ پایان عملیات نیازمند بررسی دوباره است."
                         if (result.warning != null) error = mergeIssueMessage(listOf(result.warning))
@@ -318,19 +322,13 @@ internal fun BackupSheet(
         scope.launch {
             try {
                 val backup = accepted.data
+                val issues = transactionRepository.applyLegacyPrimary(accepted)
+                if (issues.isNotEmpty()) {
+                    error = "هیچ داده‌ای از فایل وارد نشد. " + mergeIssueMessage(issues)
+                    return@launch
+                }
                 if (accepted.format == BackupFormat.V2) {
-                    backup.accounts.forEach { transactionRepository.upsertAccount(it) }
-                    backup.accountSmsSenders.forEach { transactionRepository.upsertAccountSmsSender(it) }
-                    backup.transactions.forEach { transactionRepository.upsert(it) }
-                    backup.categories.forEach { transactionRepository.addCategory(it.name, it.isIncome) }
-                    backup.recurring.forEach { transactionRepository.addRecurring(it) }
-                    backup.goals.forEach { transactionRepository.addGoal(it) }
-                    backup.installments.forEach { transactionRepository.addInstallment(it) }
-                    backup.plans.forEach { transactionRepository.addPlan(it) }
-                    backup.notes.forEach { transactionRepository.addNote(it) }
                     backup.budgets.forEach { budgetRepository.setBudget(it.yearMonth, it.category, it.limitAmount) }
-                } else {
-                    backup.transactions.forEach { transactionRepository.upsert(it) }
                 }
                 onRestored()
                 message = if (accepted.format == BackupFormat.V2) {
@@ -368,6 +366,19 @@ internal fun BackupSheet(
                             error = "در فایل رکوردی برای ورود وجود ندارد؛ داده‌ای وارد نشد."
                         } else {
                             pendingRestore = result.accepted
+                        }
+                    }
+                    is BackupDocument.V4 -> {
+                        val validation = withContext(Dispatchers.Default) { validateStandaloneV4(result.data) }
+                        if (!validation.valid) {
+                            error = "فایل نسخهٔ ۴ نامعتبر است؛ داده‌ای وارد نشد. " + mergeIssueMessage(validation.legacyIssues)
+                        } else {
+                            v3Input = result.data.legacy
+                            v4Metadata = result.data.provenance
+                            when (val preview = transactionRepository.reviewPrimaryV3(result.data.legacy.primary, result.data.provenance)) {
+                                is V3MergePreview.Ready -> v3PrimaryPlan = preview.plan
+                                is V3MergePreview.Rejected -> error = "ورود داده‌های اصلی انجام نشد. " + mergeIssueMessage(preview.issues)
+                            }
                         }
                     }
                     is BackupDocument.V3 -> {
@@ -453,14 +464,14 @@ internal fun BackupSheet(
                 modifier = Modifier.fillMaxWidth()
             )
             Text(
-                "پشتیبان خودکار کامل نسخهٔ ۳ در حافظه خصوصی برنامه و خارج از پشتیبان‌گیری ابری سیستم نگهداری می‌شود؛ با حذف برنامه از بین می‌رود. " +
+                "پشتیبان خودکار کامل نسخهٔ ۴ در حافظه خصوصی برنامه و خارج از پشتیبان‌گیری ابری سیستم نگهداری می‌شود؛ با حذف برنامه از بین می‌رود. " +
                     "پشتیبان خودکار ناقص نسخهٔ ۲ در Documents/PolinoBackups (اندروید ۱۰ به بالا) همچنان برقرار است. " +
                     "حذف خودکار نسخه‌های قدیمی‌تر از ۷ روز فقط پس از وجود فایل معتبر همان روز انجام می‌شود؛ پشتیبان‌های دستی حذف خودکار نمی‌شوند.",
                 style = MaterialTheme.typography.bodySmall,
                 color = SheetMuted
             )
-            Text("پشتیبان کامل خصوصی خودکار و پشتیبان دستی نسخهٔ ۳ شامل ۱۶ جدول داده‌اند. خودکارِ Documents نسخهٔ ۲ و ناقص است. " +
-                "نسخهٔ ۳ در نسخه‌های قدیمی برنامه قابل خواندن نیست. تنظیمات، کلیدها و مجوزهای گوشی در فایل نیستند؛ ثبت بودجه جداگانه است.",
+            Text("پشتیبان کامل خصوصی خودکار و پشتیبان دستی نسخهٔ ۴ شامل ۱۷ جدول داده‌اند. نسخهٔ ۳ فاقد سابقهٔ هویت پیامک است؛ نسخهٔ ۱ فقط تراکنش‌ها را دارد. خودکارِ Documents نسخهٔ ۲ و ناقص است. " +
+                "نسخهٔ ۴ در نسخه‌های قدیمی برنامه قابل خواندن نیست. تنظیمات، کلیدها و مجوزهای گوشی در فایل نیستند؛ ثبت بودجه جداگانه است.",
                 style = MaterialTheme.typography.bodySmall, color = SheetMuted)
             Text(V2_COVERAGE_NOTICE, style = MaterialTheme.typography.bodySmall, color = SheetMuted)
             if (restoreBusy) Text("در حال بررسی یا ورود فایل…", color = SheetMuted)
@@ -511,9 +522,11 @@ internal fun BackupSheet(
                             Text(
                                 backupDisplaySize(listed.info.sizeBytes) +
                                     when {
-                                        listed.isPrivateV3 -> " • خودکار خصوصی، نسخهٔ ۳"
+                                        listed.isPrivateV3 && listed.info.name.startsWith("polino-v4-") -> " • خودکار خصوصی، نسخهٔ ۴ کامل"
+                                        listed.isPrivateV3 -> " • خودکار خصوصی، نسخهٔ ۳ ناقص"
                                         listed.isAuto -> " • خودکار Documents، نسخهٔ ۲ ناقص"
-                                        listed.info.name.startsWith("polino-v3-backup-") -> " • دستی، نسخهٔ ۳"
+                                        listed.info.name.startsWith("polino-v4-backup-") -> " • دستی، نسخهٔ ۴ کامل"
+                                        listed.info.name.startsWith("polino-v3-backup-") -> " • دستی، نسخهٔ ۳ ناقص"
                                         else -> " • دستی، نسخهٔ قدیمی"
                                     },
                                 style = MaterialTheme.typography.bodySmall,
@@ -538,7 +551,7 @@ internal fun BackupSheet(
                                         context.contentResolver.openInputStream(uri)?.use(::readBackupImportText)
                                             ?: throw IllegalStateException("missing input")
                                     } else if (listed.isPrivateV3) {
-                                        privateAutoV3File(context, listed.info.name).inputStream().use(::readBackupImportText)
+                                        privateAutoCompleteFile(context, listed.info.name).inputStream().use(::readBackupImportText)
                                     } else {
                                         File(backupDir(context), listed.info.name).inputStream().use(::readBackupImportText)
                                     }
@@ -564,7 +577,7 @@ internal fun BackupSheet(
                 shape = RoundedCornerShape(28.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = SheetPurple)
             ) {
-                Text("ایجاد پشتیبان دستی نسخهٔ ۳ (Export)", fontWeight = FontWeight.Bold)
+                Text("ایجاد پشتیبان دستی نسخهٔ ۴ (Export)", fontWeight = FontWeight.Bold)
             }
             OutlinedButton(
                 onClick = { pickFileLauncher.launch(arrayOf("application/json", "*/*")) },
@@ -617,11 +630,11 @@ internal fun BackupSheet(
                                 "${backup.accounts.size} حساب، ${backup.accountSmsSenders.size} اتصال سرشماره، " +
                                 "${backup.recurring.size} تکرارشونده، ${backup.installments.size} قسط، " +
                                 "${backup.goals.size} هدف، ${backup.plans.size} برنامه و ${backup.notes.size} یادداشت. " +
-                                "رکوردهای هم‌شناسه در بخش‌های قابل ورود ممکن است جایگزین شوند. " +
+                                "رکوردهای هم‌شناسه در بخش‌های قابل ورود ممکن است جایگزین شوند، به‌جز سابقهٔ محافظت‌شدهٔ پیامک. " +
                                 V2_COVERAGE_NOTICE
                         } else {
                             "ورود ${backup.transactions.size} تراکنش با شناسهٔ معتبر؛ " +
-                                "فقط تراکنش‌های هم‌شناسه جایگزین می‌شوند."
+                                "فقط تراکنش‌های هم‌شناسهٔ غیرمحافظت‌شده جایگزین می‌شوند."
                         }
                     )
                 }
@@ -642,10 +655,11 @@ internal fun BackupSheet(
         AlertDialog(
             onDismissRequest = { v3PrimaryPlan = null },
             containerColor = SheetDark,
-            title = { Text("بررسی داده‌های اصلی نسخهٔ ۳") },
+            title = { Text("بررسی داده‌های اصلی نسخهٔ $versionLabel") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("فقط رکوردهای جدید اضافه می‌شوند. داده‌های یکسان یا فقط روی گوشی حفظ می‌شوند. " +
                     "بودجه‌ها جداگانه بررسی می‌شوند؛ هیچ مبلغی پرداخت یا تسویه نمی‌شود.")
+                if (v4Metadata == null) Text("نسخهٔ ۳ فاقد سابقهٔ هویت پیامک است؛ سابقهٔ فعلی حفظ می‌شود.")
                 Text(mergeSummaryText(plan.summary))
             } },
             confirmButton = { TextButton(onClick = { applyPrimary(plan) }) { Text("تأیید ورود داده‌های اصلی") } },
@@ -656,7 +670,7 @@ internal fun BackupSheet(
         AlertDialog(
             onDismissRequest = { v3BudgetPlan = null },
             containerColor = SheetDark,
-            title = { Text("بررسی مستقل بودجه‌های نسخهٔ ۳") },
+            title = { Text("بررسی مستقل بودجه‌های نسخهٔ $versionLabel") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("داده‌های اصلی قبلاً ثبت شده‌اند. بودجه‌ها در عملیات مستقل ثبت می‌شوند؛ انصراف بودجه‌ها داده‌های اصلی را برنمی‌گرداند.")
                 Text(mergeSummaryText(plan.summary))

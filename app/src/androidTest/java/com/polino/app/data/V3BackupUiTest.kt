@@ -11,8 +11,9 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import com.polino.app.BuildConfig
 import com.polino.app.MainActivity
+import com.polino.app.sms.*
 import com.polino.app.backup.writeBackupFile
-import com.polino.app.backup.writeVerifiedManualV3
+import com.polino.app.backup.writeVerifiedManualV4
 import com.polino.app.backup.listBackupFiles
 import com.polino.app.backup.backupDir
 import java.io.File
@@ -130,44 +131,45 @@ class V3BackupUiTest {
             val before = repository.captureManualBackupV3(budgets)
             assertEquals("Fixture must be a valid standalone document", emptyList<V3MergeIssue>(), validateStandaloneV3(before))
 
-            tap("ایجاد پشتیبان دستی نسخهٔ ۳ (Export)")
+            tap("ایجاد پشتیبان دستی نسخهٔ ۴ (Export)")
             // Diagnose actual publication separately from the visible success result.
             try {
                 awaitState("verified manual file publication") {
-                    listBackupFiles(context).any { it.name.startsWith("polino-v3-backup-") }
+                    listBackupFiles(context).any { it.name.startsWith("polino-v4-backup-") }
                 }
             } catch (e: AssertionError) {
                 val roots = composeRule.onAllNodes(isRoot(), useUnmergedTree = true)
                 val dump = (0 until roots.fetchSemanticsNodes().size).joinToString("\n") { roots[it].printToString(20) }
-                throw AssertionError("Manual V3 file was not published.\n$dump", e)
+                throw AssertionError("Manual V4 file was not published.\n$dump", e)
             }
-            requireText("پشتیبان دستی نسخهٔ ۳ ساخته و بازخوانی شد", substring = true)
-            composeRule.onNode(hasText("پشتیبان دستی نسخهٔ ۳ ساخته و بازخوانی شد", substring = true)).assertIsDisplayed()
-            val exported = listBackupFiles(context).first { it.name.startsWith("polino-v3-backup-") }
+            requireText("پشتیبان دستی نسخهٔ ۴ ساخته و بازخوانی شد", substring = true)
+            composeRule.onNode(hasText("پشتیبان دستی نسخهٔ ۴ ساخته و بازخوانی شد", substring = true)).assertIsDisplayed()
+            val exported = listBackupFiles(context).first { it.name.startsWith("polino-v4-backup-") }
             val file = File(backupDir(context), exported.name)
-            assertEquals(before, (inspectBackupDocument(file.readText()) as BackupDocument.V3).data)
-            assertEquals(16, before.tableCounts().size)
+            val beforeV4 = repository.captureManualBackupV4(budgets)
+            assertEquals(beforeV4, (inspectBackupDocument(file.readText()) as BackupDocument.V4).data)
+            assertEquals(17, beforeV4.tableCounts().size)
             assertEquals(snapshotBefore, snapshot())
             // Same timestamp must never overwrite the existing artifact.
             val originalBytes = file.readBytes()
-            val different = before.copy(primary = before.primary.copy(notes = before.primary.notes +
-                NoteEntity("fixture-collision-only", "collision", "different", 0L, 0L)))
-            val collision = writeVerifiedManualV3(context, different, exported.createdMillis)
+            val different = beforeV4.copy(legacy = before.copy(primary = before.primary.copy(notes = before.primary.notes +
+                NoteEntity("fixture-collision-only", "collision", "different", 0L, 0L))))
+            val collision = writeVerifiedManualV4(context, different, exported.createdMillis)
             assertNotEquals(file.name, collision.name)
             assertArrayEquals(originalBytes, file.readBytes())
-            assertEquals(different, (inspectBackupDocument(collision.readText()) as BackupDocument.V3).data)
-            val another = before.copy(primary = before.primary.copy(notes = before.primary.notes +
-                NoteEntity("fixture-concurrent-only", "concurrent", "different", 0L, 0L)))
+            assertEquals(different, (inspectBackupDocument(collision.readText()) as BackupDocument.V4).data)
+            val another = beforeV4.copy(legacy = before.copy(primary = before.primary.copy(notes = before.primary.notes +
+                NoteEntity("fixture-concurrent-only", "concurrent", "different", 0L, 0L))))
             val (parallelA, parallelB) = coroutineScope {
-                val a = async(Dispatchers.IO) { writeVerifiedManualV3(context, different, exported.createdMillis) }
-                val b = async(Dispatchers.IO) { writeVerifiedManualV3(context, another, exported.createdMillis) }
+                val a = async(Dispatchers.IO) { writeVerifiedManualV4(context, different, exported.createdMillis) }
+                val b = async(Dispatchers.IO) { writeVerifiedManualV4(context, another, exported.createdMillis) }
                 a.await() to b.await()
             }
             assertEquals(4, setOf(file.name, collision.name, parallelA.name, parallelB.name).size)
             assertArrayEquals(originalBytes, file.readBytes())
-            assertEquals(different, (inspectBackupDocument(collision.readText()) as BackupDocument.V3).data)
-            assertEquals(different, (inspectBackupDocument(parallelA.readText()) as BackupDocument.V3).data)
-            assertEquals(another, (inspectBackupDocument(parallelB.readText()) as BackupDocument.V3).data)
+            assertEquals(different, (inspectBackupDocument(collision.readText()) as BackupDocument.V4).data)
+            assertEquals(different, (inspectBackupDocument(parallelA.readText()) as BackupDocument.V4).data)
+            assertEquals(another, (inspectBackupDocument(parallelB.readText()) as BackupDocument.V4).data)
             assertTrue(backupDir(context).listFiles()!!.none { it.name.endsWith(".pending") })
 
             tap("بستن")
@@ -253,6 +255,55 @@ class V3BackupUiTest {
             tap("تأیید بازیابی")
             requireText("ورود بخش‌های پشتیبانی‌شده پایان یافت", substring = true)
             assertTrue(repository.getAll().any { it.id == "fixture-v2" })
+            // Real V4 input through the listed file UI; metadata is explicit,
+            // not inferred from old UUIDs. Both review scopes remain separate.
+            tap("بستن")
+            val fullNow = repository.captureManualBackupV3(budgets)
+            val linked = fullNow.primary.transactions.single { it.id == "tx-01" }
+            val metadata = listOf(
+                SmsProvenanceRecord(SmsSourceToken(SmsProviderKey("stage132b_ui", 1L), linked.dateMillis, null, "c".repeat(64)),
+                    SmsBindingStatus.RECORDED, linked.id),
+                SmsProvenanceRecord(SmsSourceToken(SmsProviderKey("stage132b_ui", 2L), linked.dateMillis + 1, null, "d".repeat(64)),
+                    SmsBindingStatus.RECORDED, "fixture-deleted-ledger")
+            )
+            val v4 = CompleteBackupV4(fullNow, metadata)
+            val v4Raw = (encodeCompleteBackupV4(v4) as CompleteV3Result.Accepted<String>).value
+            writeBackupFile(context, v4Raw, stamp + 4000)
+            tap("پشتیبان‌گیری و دارایی")
+            firstRestore()
+            requireText("بررسی داده‌های اصلی نسخهٔ ۴")
+            assertTrue(repository.captureManualBackupV4(budgets).provenance.isEmpty())
+            tap("تأیید ورود داده‌های اصلی")
+            requireText("بودجه‌ها هنوز وارد نشده‌اند", substring = true)
+            assertEquals(v4, repository.captureManualBackupV4(budgets))
+            tap("بررسی جداگانه بودجه‌ها")
+            requireText("بررسی مستقل بودجه‌های نسخهٔ ۴")
+            tap("تأیید ورود بودجه‌ها")
+            requireText("ورود دو بخش نسخهٔ ۴ پایان یافت", substring = true)
+            assertEquals(v4, repository.captureManualBackupV4(budgets))
+            tap("بستن")
+
+            // Old V2 files may contain account/budget changes BEFORE the
+            // protected transaction. Entire primary scope must reject first.
+            val protectedV2 = """[{"backupVersion":2},{"type":"account","id":"fixture-blocked-account","name":"blocked"},{"type":"transaction","id":"fixture-deleted-ledger","title":"resurrection","amount":42,"income":false,"category":"سایر","accountId":"main","dateMillis":1762300200000}]"""
+            writeBackupFile(context, protectedV2, stamp + 5000)
+            tap("پشتیبان‌گیری و دارایی")
+            firstRestore()
+            requireText("بازیابی از فایل")
+            tap("تأیید بازیابی")
+            requireText("هیچ داده‌ای از فایل وارد نشد", substring = true)
+            assertEquals(v4, repository.captureManualBackupV4(budgets))
+            tap("بستن")
+
+            val protectedV1 = """[{"id":"fixture-deleted-ledger","title":"resurrection","amount":42,"income":false,"category":"سایر","accountId":"main","dateMillis":1762300200000}]"""
+            writeBackupFile(context, protectedV1, stamp + 6000)
+            tap("پشتیبان‌گیری و دارایی")
+            firstRestore()
+            requireText("بازیابی از فایل")
+            tap("تأیید بازیابی")
+            requireText("هیچ داده‌ای از فایل وارد نشد", substring = true)
+            assertEquals(v4, repository.captureManualBackupV4(budgets))
+
         }
     }
 }

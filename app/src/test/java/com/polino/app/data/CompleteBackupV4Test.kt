@@ -61,7 +61,7 @@ class CompleteBackupV4Test {
         val newHeader = newRows.first().toMutableMap().apply { remove(SMS_PROVENANCE_V4_TABLE); put("backupVersion", 3L) }
         assertEquals(oldRows.first(), newHeader)
         // The active classifier still does NOT expose the experimental V4.
-        assertTrue(inspectBackupDocument(raw) is BackupDocument.Rejected)
+        assertEquals(fixture, (inspectBackupDocument(raw) as BackupDocument.V4).data)
         assertEquals(fixture.legacy, (inspectBackupDocument(oldRaw) as BackupDocument.V3).data)
         assertTrue(inspectBackupDocument("""[{"id":"stable","title":"old","amount":11,"income":false}]""") is BackupDocument.Older)
         assertTrue(inspectBackupDocument("""[{"backupVersion":2}]""") is BackupDocument.Older)

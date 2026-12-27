@@ -21,9 +21,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ChequeReminderEntity::class,
         AccountSmsSenderEntity::class,
         PlanEntity::class,
-        NoteEntity::class
+        NoteEntity::class,
+        SmsProvenanceEntity::class
     ],
-    version = 23,
+    version = 24,
     exportSchema = false
 )
 internal abstract class PolinoDatabase : RoomDatabase() {
@@ -44,7 +45,22 @@ internal abstract class PolinoDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
     abstract fun v3PrimaryMergeDao(): V3PrimaryMergeDao
 
+    abstract fun smsProvenanceDao(): SmsProvenanceDao
+
     companion object {
+        val MIGRATION_23_24 = object : Migration(23, 24) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE IF NOT EXISTS sms_provenance_v1 (
+                    namespace TEXT NOT NULL, providerRowId INTEGER NOT NULL,
+                    receivedMillis INTEGER NOT NULL, sentMillis INTEGER,
+                    proof TEXT NOT NULL, status TEXT NOT NULL, transactionId TEXT,
+                    PRIMARY KEY(namespace, providerRowId)
+                )""".trimIndent())
+                db.execSQL("""CREATE UNIQUE INDEX IF NOT EXISTS index_sms_provenance_v1_transactionId
+                    ON sms_provenance_v1(transactionId)""".trimIndent())
+            }
+        }
+
         /**
          * مهاجرت v1→v2: ستون حساب به جدول تراکنش‌ها اضافه می‌شود و جدول
          * حساب‌ها ساخته می‌شود؛ همه تراکنش‌های موجود به حساب «اصلی» می‌روند

@@ -7,8 +7,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 
 /**
- * Stage132A internal V4 contract, not wired to current app classification,
- * storage, schema, manual/auto backup, or restore. There is NO raw sender/body,
+ * V4 complete backup contract for schema v24, paired with guarded restore. There is NO raw sender/body,
  * PDU, local secret or cross-device identity proof in this metadata.
  */
 internal const val SMS_PROVENANCE_V4_TABLE = "sms_provenance_v1"

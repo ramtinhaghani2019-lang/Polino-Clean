@@ -3,7 +3,7 @@ package com.polino.app.data
 import androidx.room.withTransaction
 
 /**
- * Complete V3 Room codec, used by manual backup/merge. Autosave remains V2.
+ * Historical V3 subset codec, retained byte-for-byte; active V4 adds provenance.
  */
 internal data class PrimaryBackupSnapshotV3(
     val transactions: List<TransactionEntity>,
@@ -27,7 +27,7 @@ internal data class CompleteBackupV3(
     val primary: PrimaryBackupSnapshotV3,
     val budgets: List<BudgetEntity>
 ) {
-    /** Exactly the 15 tables declared in PolinoDatabase plus BudgetDatabase's independent table. */
+    /** Exactly the historical 15 primary tables plus BudgetDatabase's independent table. */
     fun tableCounts(): Map<String, Int> = with(primary) {
         linkedMapOf(
             "transactions" to transactions.size,

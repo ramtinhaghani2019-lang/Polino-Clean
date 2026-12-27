@@ -6,9 +6,8 @@ import java.util.ArrayList
 import java.util.Collections
 
 /**
- * Stage132A pure merge guard. No Room writes, no UI, no automatic linking,
- * deletion or ledger replay. Later active merge MUST reread and run this
- * guard inside the same authoritative primary transaction.
+ * Pure merge guard; no Room writes, UI, automatic linking, deletion or ledger replay.
+ * Active merge rereads and runs this guard inside the same authoritative primary transaction.
  */
 internal data class ProvenanceGuardPlan(
     val additions: List<SmsProvenanceRecord>,

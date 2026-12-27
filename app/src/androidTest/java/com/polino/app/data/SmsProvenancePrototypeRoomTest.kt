@@ -61,7 +61,7 @@ class SmsProvenancePrototypeRoomTest {
         }
     }
 
-    private suspend fun seedV23(source: PolinoDatabase, budget: BudgetDatabase) {
+    private suspend fun seedV23(source: HistoricalPolinoV23, budget: BudgetDatabase) {
         val fixture = completeManualFixtureV3()
         source.withTransaction {
             with(fixture.primary) {
@@ -93,7 +93,7 @@ class SmsProvenancePrototypeRoomTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val name = "stage131_prototype_" + UUID.randomUUID().toString()
         val budgetName = name + "_budget"
-        val source = Room.databaseBuilder(context, PolinoDatabase::class.java, name).build()
+        val source = Room.databaseBuilder(context, HistoricalPolinoV23::class.java, name).build()
         val budgets = Room.databaseBuilder(context, BudgetDatabase::class.java, budgetName).build()
         var migrated: SmsProvenancePrototypeV24? = null
         try {
@@ -101,7 +101,7 @@ class SmsProvenancePrototypeRoomTest {
             // database filename; never open "polino_db" or user data.
             assertEquals(23, version(source))
             seedV23(source, budgets)
-            val snapshot = captureCompleteBackupV3(source, budgets)
+            val snapshot = CompleteBackupV3(source.oldPrimarySnapshot(), snapshotBudgetsV3(budgets))
             assertEquals(16, snapshot.tableCounts().size)
             assertTrue(snapshot.tableCounts().values.all { it > 0 })
             assertEquals(snapshot.tableCounts().keys - "budgets", appTables(source))

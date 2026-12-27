@@ -16,7 +16,7 @@ data class BackupFileInfo(
     val createdMillis: Long
 )
 
-private val BACKUP_NAME_REGEX = Regex("^polino-(?:v3-)?backup-(\\d+)\\.json$")
+private val BACKUP_NAME_REGEX = Regex("^polino-(?:v[34]-)?backup-(\\d+)\\.json$")
 
 /**
  * نام فایل پشتیبان برای زمان ساخت؛ زمان به‌صورت میلی‌ثانیه در نام می‌نشیند
@@ -85,15 +85,35 @@ internal fun writeVerifiedV3File(directory: File, prefix: String, data: Complete
     require(validateStandaloneV3(data).isEmpty()) { "invalid standalone backup" }
     val encoded = (encodeCompleteBackupV3(data) as? CompleteV3Result.Accepted<String>)?.value
         ?: error("invalid backup")
+    return publishVerifiedCompleteFile(directory, prefix, encoded, createdMillis) {
+        (inspectBackupDocument(it) as? BackupDocument.V3)?.data == data
+    }
+}
+
+internal fun writeVerifiedManualV4(context: Context, data: CompleteBackupV4, createdMillis: Long): File =
+    writeVerifiedV4File(backupDir(context), "polino-v4-backup-", data, createdMillis)
+
+internal fun writeVerifiedV4File(directory: File, prefix: String, data: CompleteBackupV4, createdMillis: Long): File {
+    require(prefix in setOf("polino-v4-backup-", "polino-v4-auto-backup-"))
+    require(validateStandaloneV4(data).valid) { "invalid standalone backup" }
+    val encoded = (encodeCompleteBackupV4(data) as? CompleteV3Result.Accepted<String>)?.value
+        ?: error("invalid backup")
+    return publishVerifiedCompleteFile(directory, prefix, encoded, createdMillis) {
+        (inspectBackupDocument(it) as? BackupDocument.V4)?.data == data
+    }
+}
+
+private fun publishVerifiedCompleteFile(directory: File, prefix: String, encoded: String, createdMillis: Long,
+    verifies: (String) -> Boolean): File {
     require(directory.isDirectory || directory.mkdirs())
-    val temporary = File.createTempFile(".polino-v3-", ".pending", directory)
+    val temporary = File.createTempFile(".polino-complete-", ".pending", directory)
     try {
         FileOutputStream(temporary).use { stream ->
             stream.write(encoded.toByteArray(Charsets.UTF_8))
             stream.fd.sync()
         }
         val checked = temporary.inputStream().use(::readBackupImportText)
-        require(checked == encoded && (inspectBackupDocument(checked) as? BackupDocument.V3)?.data == data)
+        require(checked == encoded && verifies(checked))
         synchronized(manualV3PublishMonitor) {
             // The lock file is never removed: concurrent processes must lock the same inode.
             FileOutputStream(File(directory, ".polino-v3-publish.lock"), true).channel.use { channel ->
@@ -101,12 +121,12 @@ internal fun writeVerifiedV3File(directory: File, prefix: String, data: Complete
                 try {
                     for (i in 0L..999L) {
                         val stamp = Math.addExact(createdMillis, i)
-                        if (prefix == "polino-v3-auto-backup-" && epochDay(stamp) != epochDay(createdMillis))
+                        if (prefix.endsWith("-auto-backup-") && epochDay(stamp) != epochDay(createdMillis))
                             error("no unique same-day filename")
                         val file = File(directory, "$prefix$stamp.json")
                         if (Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
                         // ATOMIC_MOVE is deliberately the only publication method.
-                        // Existing target checks are safe against all app V3 writers
+                        // Existing target checks are safe against all app complete backup writers
                         // because the OS lock is held for the check and move.
                         Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
                         return file

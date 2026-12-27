@@ -33,14 +33,44 @@ internal class TransactionRepository(context: Context) {
         PolinoDatabase.MIGRATION_19_20,
         PolinoDatabase.MIGRATION_20_21,
         PolinoDatabase.MIGRATION_21_22,
-        PolinoDatabase.MIGRATION_22_23
+        PolinoDatabase.MIGRATION_22_23,
+        PolinoDatabase.MIGRATION_23_24
     ).build()
     suspend fun captureManualBackupV3(budgets: BudgetRepository): CompleteBackupV3 =
         database.withTransaction {
             CompleteBackupV3(readPrimaryRowsInTransactionV3(database), budgets.snapshotV3())
         }
 
-    suspend fun reviewPrimaryV3(input: PrimaryBackupSnapshotV3) = V3PrimaryMergePlan.review(database, input)
+    suspend fun captureManualBackupV4(budgets: BudgetRepository): CompleteBackupV4 =
+        database.withTransaction {
+            CompleteBackupV4(CompleteBackupV3(readPrimaryRowsInTransactionV3(database), budgets.snapshotV3()),
+                readProvenanceInTransaction(database))
+        }
+
+    suspend fun reviewPrimaryV3(input: PrimaryBackupSnapshotV3, provenance: List<SmsProvenanceRecord>? = null) =
+        V3PrimaryMergePlan.review(database, input, provenance)
+
+    /** Old formats can replace unprotected legacy rows only. Guard before ANY primary write. */
+    suspend fun applyLegacyPrimary(accepted: BackupImport.Accepted): List<V3MergeIssue> = database.withTransaction {
+        val backup = accepted.data
+        val guard = assessProvenanceMerge(dao.getAll(), readProvenanceInTransaction(database),
+            backup.transactions.map { it.toEntity() }, null)
+        if (!guard.accepted) return@withTransaction provenanceMergeIssues(guard)
+        if (accepted.format == BackupFormat.V2) {
+            backup.accounts.forEach { upsertAccount(it) }
+            backup.accountSmsSenders.forEach { upsertAccountSmsSender(it) }
+        }
+        backup.transactions.filter { it.id !in guard.protectedLedgerNoOps }.forEach { upsert(it) }
+        if (accepted.format == BackupFormat.V2) {
+            backup.categories.forEach { addCategory(it.name, it.isIncome) }
+            backup.recurring.forEach { addRecurring(it) }
+            backup.goals.forEach { addGoal(it) }
+            backup.installments.forEach { addInstallment(it) }
+            backup.plans.forEach { addPlan(it) }
+            backup.notes.forEach { addNote(it) }
+        }
+        emptyList()
+    }
     suspend fun applyPrimaryV3(plan: V3PrimaryMergePlan) = plan.apply(database)
     suspend fun reviewBudgetsV3(budgets: BudgetRepository, input: List<BudgetEntity>) =
         budgets.reviewV3(database, input)

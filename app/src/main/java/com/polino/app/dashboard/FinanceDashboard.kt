@@ -91,7 +91,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import com.polino.app.backup.runDailyPrivateV3BackupIfNeeded
+import com.polino.app.backup.runDailyPrivateV4BackupIfNeeded
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -268,7 +268,7 @@ fun FinanceDashboard(
             budgets = budgetRepository.getBudgets(JalaliDate.currentJalaliYearMonth())
         }.onSuccess {
             // Complete private copy only after normal startup finishes successfully.
-            runDailyPrivateV3BackupIfNeeded(context, repository, budgetRepository)
+            runDailyPrivateV4BackupIfNeeded(context, repository, budgetRepository)
         }.onFailure {
             error = "بارگذاری اطلاعات ناموفق بود. دوباره تلاش کنید."
         }

@@ -455,6 +455,7 @@ private fun validateRows(rows: List<Map<String, Any?>>): BackupImport.Accepted {
 /** Single file-entry classifier. The older parser is used only for the V1/V2 subset. */
 internal sealed class BackupDocument {
     data class Older(val accepted: BackupImport.Accepted) : BackupDocument()
+    data class V4(val data: CompleteBackupV4) : BackupDocument()
     data class V3(val data: CompleteBackupV3) : BackupDocument()
     data class Rejected(val issue: BackupImport.Rejected) : BackupDocument()
 }
@@ -463,7 +464,12 @@ internal fun inspectBackupDocument(raw: String): BackupDocument {
         return BackupDocument.Rejected(BackupImport.Rejected(BackupImportIssue.TOO_LARGE))
     return try {
         val rows = FlatBackupJson(raw, allowDecimals = true).read()
-        if (rows.firstOrNull()?.get("backupVersion") == 3L) {
+        if (rows.firstOrNull()?.get("backupVersion") == 4L) {
+            when (val decoded = decodeCompleteBackupV4(raw)) {
+                is CompleteV3Result.Accepted -> BackupDocument.V4(decoded.value)
+                is CompleteV3Result.Rejected -> BackupDocument.Rejected(BackupImport.Rejected(decoded.issue, decoded.row))
+            }
+        } else if (rows.firstOrNull()?.get("backupVersion") == 3L) {
             when (val decoded = decodeCompleteBackupV3(raw)) {
                 is CompleteV3Result.Accepted -> BackupDocument.V3(decoded.value)
                 is CompleteV3Result.Rejected -> BackupDocument.Rejected(BackupImport.Rejected(decoded.issue, decoded.row))

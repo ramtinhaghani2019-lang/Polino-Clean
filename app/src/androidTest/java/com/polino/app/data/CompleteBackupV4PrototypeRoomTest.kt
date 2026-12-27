@@ -153,7 +153,7 @@ class CompleteBackupV4PrototypeRoomTest {
             val raw = (encodeCompleteBackupV4(actual) as CompleteV3Result.Accepted<String>).value
             val decoded = (decodeCompleteBackupV4(raw) as CompleteV3Result.Accepted<CompleteBackupV4>).value
             assertEquals(actual, decoded)
-            assertTrue("Active app still rejects V4", inspectBackupDocument(raw) is BackupDocument.Rejected)
+            assertEquals(actual, (inspectBackupDocument(raw) as BackupDocument.V4).data)
             val old = (encodeCompleteBackupV3(actual.legacy) as CompleteV3Result.Accepted<String>).value
             assertEquals(actual.legacy, (inspectBackupDocument(old) as BackupDocument.V3).data)
 

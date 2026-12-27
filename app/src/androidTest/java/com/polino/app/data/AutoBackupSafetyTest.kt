@@ -36,54 +36,58 @@ class AutoBackupSafetyTest {
         val repository = TransactionRepository(context)
         val budgets = BudgetRepository(context)
         assertTrue(repository.getAll().isEmpty())
-        assertTrue(listPrivateAutoV3Backups(context).isEmpty())
+        assertTrue(listPrivateAutoCompleteBackups(context).isEmpty())
         repository.getAccounts()
         repository.getCategories()
         val sentinel = MoneyTransaction("fixture-auto-live", "autobackup", 250L, false, "سایر", 1762300000000L)
         repository.upsert(sentinel)
         repository.addDebt(DebtEntity("fixture-auto-debt", "fixture", 90L, true))
         budgets.setBudget("1405-08", "سایر", 1000L)
-        val snapshot = repository.captureManualBackupV3(budgets)
-        assertTrue(validateStandaloneV3(snapshot).isEmpty())
+        val snapshot = repository.captureManualBackupV4(budgets)
+        assertTrue(validateStandaloneV4(snapshot).valid)
         val day = 86400000L
         // Future fixed day avoids any collision with normal startup's real clock.
         val now = (epochDay(System.currentTimeMillis()) + 15L) * day + day / 2
         val oldTime = now - 8L * day
-        val old = writePrivateAutoV3(context, snapshot, oldTime)
-        val manual = writeVerifiedManualV3(context, snapshot, oldTime)
+        val old = writePrivateAutoV3(context, snapshot.legacy, oldTime)
+        val sameDayOld = writePrivateAutoV3(context, snapshot.legacy, now)
+        val sameDayBytes = sameDayOld.readBytes()
+        val manual = writeVerifiedManualV4(context, snapshot, oldTime)
         val oldBytes = old.readBytes()
         val manualBytes = manual.readBytes()
         assertTrue(old.parentFile!!.canonicalPath.startsWith(context.noBackupFilesDir.canonicalPath + "/"))
         assertTrue(!old.canonicalPath.startsWith(context.filesDir.canonicalPath + "/"))
-        assertEquals(snapshot, (inspectBackupDocument(old.readText()) as BackupDocument.V3).data)
+        assertEquals(snapshot.legacy, (inspectBackupDocument(old.readText()) as BackupDocument.V3).data)
         assertFalse(listBackupFiles(context).any { it.name == old.name })
 
         // Invalid snapshot must not publish, mark the day or prune the old valid file.
         val invalid = sentinel.copy(id = "fixture-auto-invalid", category = "DOES_NOT_EXIST")
         repository.upsert(invalid)
-        assertEquals(AutoBackupResult.FAILED, runDailyPrivateV3BackupIfNeeded(context, repository, budgets, now))
+        assertEquals(AutoBackupResult.FAILED, runDailyPrivateV4BackupIfNeeded(context, repository, budgets, now))
         assertTrue(old.exists())
         assertArrayEquals(oldBytes, old.readBytes())
         assertArrayEquals(manualBytes, manual.readBytes())
-        assertEquals(1, listPrivateAutoV3Backups(context).size)
+        assertEquals(2, listPrivateAutoCompleteBackups(context).size)
+        assertArrayEquals(sameDayBytes, sameDayOld.readBytes())
         repository.delete(invalid.id)
-        assertEquals(AutoBackupResult.CREATED, runDailyPrivateV3BackupIfNeeded(context, repository, budgets, now))
+        assertEquals(AutoBackupResult.CREATED, runDailyPrivateV4BackupIfNeeded(context, repository, budgets, now))
         assertFalse(old.exists())
         assertArrayEquals(manualBytes, manual.readBytes())
-        val today = listPrivateAutoV3Backups(context).single()
-        val todayFile = privateAutoV3File(context, today.name)
-        assertEquals(snapshot, (inspectBackupDocument(todayFile.readText()) as BackupDocument.V3).data)
-        assertEquals(AutoBackupResult.TODAY_VERIFIED, runDailyPrivateV3BackupIfNeeded(context, repository, budgets, now + 1))
-        assertEquals(1, listPrivateAutoV3Backups(context).size)
+        assertArrayEquals(sameDayBytes, sameDayOld.readBytes())
+        val today = listPrivateAutoCompleteBackups(context).single { it.name.startsWith("polino-v4-") }
+        val todayFile = privateAutoCompleteFile(context, today.name)
+        assertEquals(snapshot, (inspectBackupDocument(todayFile.readText()) as BackupDocument.V4).data)
+        assertEquals(AutoBackupResult.TODAY_VERIFIED, runDailyPrivateV4BackupIfNeeded(context, repository, budgets, now + 1))
+        assertEquals(2, listPrivateAutoCompleteBackups(context).size)
 
         // Same-day name alone is not trust: simulate a corrupted copy, require a
         // new verified publication without overwriting the old name or manual copy.
         todayFile.writeText("synthetic-corrupted-file")
-        assertEquals(AutoBackupResult.CREATED, runDailyPrivateV3BackupIfNeeded(context, repository, budgets, now + 2))
+        assertEquals(AutoBackupResult.CREATED, runDailyPrivateV4BackupIfNeeded(context, repository, budgets, now + 2))
         assertEquals("synthetic-corrupted-file", todayFile.readText())
-        val newest = listPrivateAutoV3Backups(context).first()
+        val newest = listPrivateAutoCompleteBackups(context).first { it.name.startsWith("polino-v4-") }
         assertNotEquals(today.name, newest.name)
-        assertEquals(snapshot, (inspectBackupDocument(privateAutoV3File(context, newest.name).readText()) as BackupDocument.V3).data)
+        assertEquals(snapshot, (inspectBackupDocument(privateAutoCompleteFile(context, newest.name).readText()) as BackupDocument.V4).data)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val raw = """[{"backupVersion":2},{"type":"transaction","id":"fixture-doc","title":"legacy","amount":42,"income":false,"category":"سایر","accountId":"main"}]"""
@@ -168,7 +172,7 @@ class AutoBackupSafetyTest {
             composeRule.waitForIdle()
         }
         ActivityScenario.launch(MainActivity::class.java).use {
-            // Await the real startup path: automatic V3 must appear after normal
+            // Await the real startup path: automatic V4 must appear after normal
             // Home initialization, and Q+ V2 remains on its original startup cadence.
             val realDay = epochDay(System.currentTimeMillis())
             var startupReady = false
@@ -176,7 +180,7 @@ class AutoBackupSafetyTest {
                 if (!startupReady) {
                     startupReady = context.getSharedPreferences("polino_finance_v1", Context.MODE_PRIVATE)
                         .getBoolean("sms_pattern_seeds_v1", false) &&
-                        listPrivateAutoV3Backups(context).any { epochDay(it.createdMillis) == realDay } &&
+                        listPrivateAutoCompleteBackups(context).any { epochDay(it.createdMillis) == realDay } &&
                         (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
                             listDocumentsAutoBackups(context).any { epochDay(it.info.createdMillis) == realDay })
                     if (!startupReady) delay(250)
@@ -185,11 +189,11 @@ class AutoBackupSafetyTest {
             assertTrue("Real startup automatic copies not observed", startupReady)
             // Synchronize with the actual daily mutexes before creating old-file
             // fixtures. This guarantees retention has finished before sheet open.
-            assertEquals(AutoBackupResult.TODAY_VERIFIED, runDailyPrivateV3BackupIfNeeded(context, repository, budgets))
+            assertEquals(AutoBackupResult.TODAY_VERIFIED, runDailyPrivateV4BackupIfNeeded(context, repository, budgets))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                 assertEquals(AutoBackupResult.TODAY_VERIFIED, runDailyAutoBackupIfNeeded(context, repository, budgets))
             val uiOldStamp = (realDay - 8L) * day + day / 3
-            val uiOld = writePrivateAutoV3(context, repository.captureManualBackupV3(budgets), uiOldStamp)
+            val uiOld = writePrivateAutoV4(context, repository.captureManualBackupV4(budgets), uiOldStamp)
             val uiOldBytes = uiOld.readBytes()
             val uiOldDoc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                 writeDocumentsAutoBackup(context, """[{"backupVersion":2}]""", uiOldStamp)
@@ -203,24 +207,42 @@ class AutoBackupSafetyTest {
             requireText("مدیریت مالی")
             tap("پشتیبان‌گیری و دارایی")
             requireText("پشتیبان‌گیری و بازیابی")
-            requireText("خودکار خصوصی، نسخهٔ ۳", substring = true)
+            requireText("خودکار خصوصی، نسخهٔ ۴", substring = true)
             // Mere opening/listing is never retention authority.
             assertArrayEquals(uiOldBytes, uiOld.readBytes())
             if (uiOldDoc != null) assertEquals(uiOldDocBytes, readDocumentsBackupText(context, uiOldDoc))
-            val before = repository.captureManualBackupV3(budgets)
+            val before = repository.captureManualBackupV4(budgets)
             val row = hasTestTag("backup-row-${newest.name}")
             val restore = composeRule.onNode(hasText("بازیابی") and hasClickAction() and hasAnyAncestor(row))
             composeRule.onNode(hasContentDescription("اشتراک پشتیبان") and hasAnyAncestor(row)).assertDoesNotExist()
             restore.performScrollTo().assertIsDisplayed().performClick()
-            requireText("بررسی داده‌های اصلی نسخهٔ ۳")
-            assertEquals(before, repository.captureManualBackupV3(budgets))
+            requireText("بررسی داده‌های اصلی نسخهٔ ۴")
+            assertEquals(before, repository.captureManualBackupV4(budgets))
             tap("تأیید ورود داده‌های اصلی")
             requireText("بودجه‌ها هنوز وارد نشده‌اند", substring = true)
             tap("بررسی جداگانه بودجه‌ها")
-            requireText("بررسی مستقل بودجه‌های نسخهٔ ۳")
+            requireText("بررسی مستقل بودجه‌های نسخهٔ ۴")
             tap("تأیید ورود بودجه‌ها")
-            requireText("ورود دو بخش نسخهٔ ۳ پایان یافت", substring = true)
-            assertEquals(before, repository.captureManualBackupV3(budgets))
+            requireText("ورود دو بخش نسخهٔ ۴ پایان یافت", substring = true)
+            assertEquals(before, repository.captureManualBackupV4(budgets))
+            // Actual list-origin Documents import uses the same strict classifier.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val listedRaw = """[{"backupVersion":2},{"type":"transaction","id":"fixture-listed-doc","title":"listed","amount":42,"income":false,"category":"سایر","accountId":"main","dateMillis":1762300200000}]"""
+                val listedStamp = now + 3000
+                val listedUri = writeDocumentsAutoBackup(context, listedRaw, listedStamp) ?: error("listed fixture")
+                val listedInfo = listDocumentsAutoBackups(context).single { it.uri == listedUri }.info
+                tap("بستن")
+                tap("پشتیبان‌گیری و دارایی")
+                val listedRow = hasTestTag("backup-row-${listedInfo.name}")
+                composeRule.waitUntil(15000) { composeRule.onAllNodes(listedRow).fetchSemanticsNodes().isNotEmpty() }
+                composeRule.onNode(hasText("بازیابی") and hasClickAction() and hasAnyAncestor(listedRow))
+                    .performScrollTo().assertIsDisplayed().performClick()
+                requireText("بازیابی از فایل")
+                assertEquals(before, repository.captureManualBackupV4(budgets))
+                tap("تأیید بازیابی")
+                requireText("ورود بخش‌های پشتیبانی‌شده پایان یافت", substring = true)
+                assertTrue(repository.getAll().any { it.id == "fixture-listed-doc" })
+            }
         }
     }
 }

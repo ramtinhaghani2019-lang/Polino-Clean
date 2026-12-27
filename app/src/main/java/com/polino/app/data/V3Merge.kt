@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal enum class V3MergeScope { PRIMARY, BUDGETS }
 internal enum class V3MergeIssueCode {
     INVALID_INPUT, CONFLICT, DUPLICATE_IDENTITY, INVALID_REFERENCE,
-    STALE_BASELINE, PLAN_ALREADY_USED, READ_FAILED, WRITE_FAILED, FINALIZATION_WARNING
+    PROVENANCE_CONFLICT, STALE_BASELINE, PLAN_ALREADY_USED, READ_FAILED, WRITE_FAILED, FINALIZATION_WARNING
 }
 
 internal data class V3MergeIssue(
@@ -242,26 +242,48 @@ private suspend fun insertPrimaryAdditions(db: PolinoDatabase, rows: PrimaryBack
     if (rows.notes.isNotEmpty()) dao.insertNotes(rows.notes)
 }
 
+internal fun provenanceMergeIssues(guard: ProvenanceGuardPlan) = guard.issues.map {
+    V3MergeIssue(V3MergeIssueCode.PROVENANCE_CONFLICT, SMS_PROVENANCE_V4_TABLE, field = it.code.name)
+}
+
+private fun summaryWithProvenance(summary: V3MergeSummary, guard: ProvenanceGuardPlan, hasMetadata: Boolean): V3MergeSummary =
+    if (!hasMetadata) summary else summary.copy(tables = Collections.unmodifiableMap(
+        LinkedHashMap(summary.tables).apply {
+            put(SMS_PROVENANCE_V4_TABLE, V3TableMergeCounts(guard.additions.size, guard.identical, guard.retained))
+        }))
+
 /** Constructible only by review. Snapshot/rows are defensively copied and never exposed. */
 internal class V3PrimaryMergePlan private constructor(
     private val reviewedDb: PolinoDatabase,
     private val baseline: PrimaryBackupSnapshotV3,
+    private val baselineProvenance: List<SmsProvenanceRecord>,
     private val incoming: PrimaryBackupSnapshotV3,
+    private val incomingProvenance: List<SmsProvenanceRecord>?,
     val summary: V3MergeSummary
 ) {
     private val used = AtomicBoolean(false)
     companion object {
-        suspend fun review(db: PolinoDatabase, input: PrimaryBackupSnapshotV3): V3MergePreview<V3PrimaryMergePlan> {
+        suspend fun review(db: PolinoDatabase, input: PrimaryBackupSnapshotV3, provenance: List<SmsProvenanceRecord>? = null): V3MergePreview<V3PrimaryMergePlan> {
             val scope = V3MergeScope.PRIMARY
             val incoming = input.frozen()
+            val incomingMetadata = provenance?.let(::freeze)
             withContext(Dispatchers.Default) { invalidInput(CompleteBackupV3(incoming, emptyList())) }?.let {
                 return V3MergePreview.Rejected(scope, listOf(it))
             }
             return try {
-                val baseline = snapshotPrimaryV3(db).frozen()
+                val (baseline, baselineMetadata) = db.withTransaction {
+                    readPrimaryRowsInTransactionV3(db).frozen() to freeze(readProvenanceInTransaction(db))
+                }
                 val proposal = withContext(Dispatchers.Default) { proposePrimary(baseline, incoming) }
                 if (proposal.issues.isNotEmpty()) V3MergePreview.Rejected(scope, proposal.issues)
-                else V3MergePreview.Ready(V3PrimaryMergePlan(db, baseline, incoming, proposal.summary))
+                else {
+                    val guard = withContext(Dispatchers.Default) {
+                        assessProvenanceMerge(baseline.transactions, baselineMetadata, incoming.transactions, incomingMetadata)
+                    }
+                    if (!guard.accepted) V3MergePreview.Rejected(scope, provenanceMergeIssues(guard))
+                    else V3MergePreview.Ready(V3PrimaryMergePlan(db, baseline, baselineMetadata, incoming,
+                        incomingMetadata, summaryWithProvenance(proposal.summary, guard, incomingMetadata != null)))
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -277,13 +299,17 @@ internal class V3PrimaryMergePlan private constructor(
         return try {
             db.withTransaction {
                 val current = readPrimaryRowsInTransactionV3(db)
-                if (current != baseline)
+                val currentMetadata = readProvenanceInTransaction(db)
+                if (current != baseline || currentMetadata != baselineProvenance)
                     return@withTransaction V3MergeApply.Rejected(scope, listOf(issue(V3MergeIssueCode.STALE_BASELINE, "primary")))
                 val proposal = proposePrimary(current, incoming)
                 if (proposal.issues.isNotEmpty())
                     return@withTransaction V3MergeApply.Rejected(scope, proposal.issues)
+                val guard = assessProvenanceMerge(current.transactions, currentMetadata, incoming.transactions, incomingProvenance)
+                if (!guard.accepted) return@withTransaction V3MergeApply.Rejected(scope, provenanceMergeIssues(guard))
                 insertPrimaryAdditions(db, proposal.additions)
-                V3MergeApply.Applied(scope, proposal.summary)
+                if (guard.additions.isNotEmpty()) db.smsProvenanceDao().insert(guard.additions.map { it.entity() })
+                V3MergeApply.Applied(scope, summaryWithProvenance(proposal.summary, guard, incomingProvenance != null))
             }
         } catch (e: CancellationException) {
             throw e
