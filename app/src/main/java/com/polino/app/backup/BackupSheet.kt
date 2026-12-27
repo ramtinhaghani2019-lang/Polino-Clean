@@ -481,7 +481,7 @@ internal fun BackupSheet(
                 TextButton(onClick = {
                     pendingRestore = null
                     applyRestore(accepted)
-                }) { Text("بازیابی") }
+                }) { Text("تأیید بازیابی") }
             },
             dismissButton = {
                 TextButton(onClick = { pendingRestore = null }) { Text("انصراف") }

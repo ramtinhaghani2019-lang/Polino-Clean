@@ -130,7 +130,7 @@ class BackupImportUiTest {
             firstRestore()
             requireText("بازیابی از فایل")
             requireText("شناسهٔ معتبر", substring = true)
-            composeRule.onNode(hasText("بازیابی") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+            composeRule.onNode(hasText("تأیید بازیابی") and hasClickAction()).assertIsDisplayed().performClick()
             awaitState("legacy restore") { repository.getAll().any { it.id == valid.id } }
             requireText("تراکنش پایان یافت", substring = true)
             assertEquals(setOf(sentinel, valid), repository.getAll().toSet())
@@ -138,7 +138,7 @@ class BackupImportUiTest {
 
             firstRestore()
             requireText("بازیابی از فایل")
-            composeRule.onNode(hasText("بازیابی") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+            composeRule.onNode(hasText("تأیید بازیابی") and hasClickAction()).assertIsDisplayed().performClick()
             requireText("تراکنش پایان یافت", substring = true)
             assertEquals(afterFirst, snapshot())
         }

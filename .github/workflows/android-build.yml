@@ -40,6 +40,14 @@ jobs:
       - name: Run unit tests
         run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest
 
+      - name: Upload JVM test XML
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: polino-debug-jvm-test-results
+          path: app/build/test-results/testDebugUnitTest/TEST-*.xml
+          if-no-files-found: error
+
       - name: Build debug APK
         run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
 
