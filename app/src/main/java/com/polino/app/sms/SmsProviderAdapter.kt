@@ -86,8 +86,9 @@ internal suspend fun readSmsProviderPage(
     val arguments = if (request.exactSentMillis == null) arrayOf(request.afterRowId.toString())
         else arrayOf(request.afterRowId.toString(), request.exactSentMillis.toString())
     try {
-        // ContentResolver.query may collapse a remote provider exception
-        // into null. A scoped client query preserves the distinction.
+        // A scoped client preserves exceptions Android transports. A generic
+        // remote exception may still be collapsed to null by Binder itself;
+        // NULL_CURSOR therefore means unavailable, never an empty inbox.
         val client = resolver.acquireUnstableContentProviderClient(uri)
             ?: return@withContext SmsProviderPage.Failed(SmsAdapterFailure.READ_FAILED)
         client.use { provider ->

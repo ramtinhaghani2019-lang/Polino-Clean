@@ -53,6 +53,10 @@ class SmsProviderAdapterAndroidTest {
             assertTrue("$path must be an explicit failure, not empty", actual is SmsProviderPage.Failed)
             assertEquals(path, failure, (actual as SmsProviderPage.Failed).failure)
         }
+        val transportFailure = read("transport-null")
+        assertTrue("A non-parcel-supported remote exception must stay unavailable",
+            transportFailure is SmsProviderPage.Failed &&
+                transportFailure.failure in setOf(SmsAdapterFailure.NULL_CURSOR, SmsAdapterFailure.READ_FAILED))
         assertEquals(SmsProviderPage.Failed(SmsAdapterFailure.INVALID_REQUEST),
             read("complete", SmsProviderPageRequest(limit = 0)))
         val first = read("complete", SmsProviderPageRequest(limit = 2)) as SmsProviderPage.Partial
@@ -100,6 +104,10 @@ class SmsProviderAdapterAndroidTest {
             discoverSmsAddresses(resolver, uri = uri("null")))
         assertEquals(SmsAddressDiscovery.Failed(SmsAdapterFailure.READ_FAILED),
             discoverSmsAddresses(resolver, uri = uri("failed")))
+        val transportFailure = discoverSmsAddresses(resolver, uri = uri("transport-null"))
+        assertTrue("A non-parcel-supported remote exception must stay unavailable",
+            transportFailure is SmsAddressDiscovery.Failed &&
+                transportFailure.failure in setOf(SmsAdapterFailure.NULL_CURSOR, SmsAdapterFailure.READ_FAILED))
 
         val signer = syntheticSigner()
         val exact = readSmsProviderPage(resolver, signer,

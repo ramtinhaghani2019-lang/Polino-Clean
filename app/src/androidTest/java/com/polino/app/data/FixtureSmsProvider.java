@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.database.SQLException;
+import android.database.sqlite.SQLiteException;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Process;
@@ -47,7 +48,11 @@ public final class FixtureSmsProvider extends ContentProvider {
         String path = uri.getLastPathSegment();
         if ("denied".equals(path)) throw new SecurityException("Synthetic denied");
         if ("null".equals(path)) return null;
-        if ("failed".equals(path)) throw new SQLException("Synthetic read failure");
+        // Concrete SQLiteException is supported by Android DatabaseUtils parcel transport.
+        if ("failed".equals(path)) throw new SQLiteException("Synthetic observable read failure");
+        // Generic SQLException is not parcel-supported on tested Android versions;
+        // Binder may deliver null instead. It must remain explicit unavailable.
+        if ("transport-null".equals(path)) throw new SQLException("Synthetic unmarshalable read failure");
         if ("address-only".equals(path)) {
             if (!Arrays.equals(projection, ADDRESS) || selection != null || selectionArgs != null)
                 throw new IllegalArgumentException("Address-only projection required");
