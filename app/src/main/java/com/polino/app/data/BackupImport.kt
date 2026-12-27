@@ -451,3 +451,31 @@ private fun validateRows(rows: List<Map<String, Any?>>): BackupImport.Accepted {
         plans.toList(), notes.toList()
     ))
 }
+
+/** Single file-entry classifier. The older parser is used only for the V1/V2 subset. */
+internal sealed class BackupDocument {
+    data class Older(val accepted: BackupImport.Accepted) : BackupDocument()
+    data class V3(val data: CompleteBackupV3) : BackupDocument()
+    data class Rejected(val issue: BackupImport.Rejected) : BackupDocument()
+}
+internal fun inspectBackupDocument(raw: String): BackupDocument {
+    if (raw.length > MAX_IMPORT_BYTES || raw.toByteArray(Charsets.UTF_8).size > MAX_IMPORT_BYTES)
+        return BackupDocument.Rejected(BackupImport.Rejected(BackupImportIssue.TOO_LARGE))
+    return try {
+        val rows = FlatBackupJson(raw, allowDecimals = true).read()
+        if (rows.firstOrNull()?.get("backupVersion") == 3L) {
+            when (val decoded = decodeCompleteBackupV3(raw)) {
+                is CompleteV3Result.Accepted -> BackupDocument.V3(decoded.value)
+                is CompleteV3Result.Rejected -> BackupDocument.Rejected(BackupImport.Rejected(decoded.issue, decoded.row))
+            }
+        } else {
+            // Revalidate with the original integer-only grammar. No tolerant fallback.
+            when (val old = inspectBackupImport(raw)) {
+                is BackupImport.Accepted -> BackupDocument.Older(old)
+                is BackupImport.Rejected -> BackupDocument.Rejected(old)
+            }
+        }
+    } catch (e: InvalidBackup) {
+        BackupDocument.Rejected(BackupImport.Rejected(e.issue, e.row))
+    }
+}

@@ -53,7 +53,8 @@ class CompleteBackupV3RoomTest {
             val decoded = decodeCompleteBackupV3(encoded.value) as? CompleteV3Result.Accepted<CompleteBackupV3>
                 ?: error("V3 decoder rejected own valid snapshot")
             assertEquals(snapshot, decoded.value)
-            assertTrue("V3 is NOT currently an app-import format", inspectBackupImport(encoded.value) is BackupImport.Rejected)
+            assertTrue("Legacy-only classifier must not accept V3", inspectBackupImport(encoded.value) is BackupImport.Rejected)
+            assertEquals(snapshot, (inspectBackupDocument(encoded.value) as BackupDocument.V3).data)
             assertNull(parseBackup(encoded.value))
             assertEquals(snapshot, captureCompleteBackupV3(source, sourceBudget))
 
@@ -168,7 +169,7 @@ class CompleteBackupV3RoomTest {
     }
 }
 
-private fun completeFixtureV3(): CompleteBackupV3 {
+internal fun completeFixtureV3(): CompleteBackupV3 {
     val now = 1762300000000L
     return CompleteBackupV3(
         PrimaryBackupSnapshotV3(

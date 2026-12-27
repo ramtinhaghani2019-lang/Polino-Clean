@@ -57,7 +57,7 @@ import com.polino.app.data.fullBackupToJson
 import com.polino.app.data.BackupFormat
 import com.polino.app.data.BackupImport
 import com.polino.app.data.BackupImportIssue
-import com.polino.app.data.inspectBackupImport
+import com.polino.app.data.*
 import com.polino.app.data.readBackupImportText
 import java.io.File
 import java.text.SimpleDateFormat
@@ -78,6 +78,27 @@ private const val V2_COVERAGE_NOTICE =
         "الگوهای پیامک و یادآورهای چک در فایل ذخیره نمی‌شوند. " +
         "در بازیابی فعلی، رنگ، آیکون، والد و نوع سرمایه‌گذاری دسته‌ها حفظ نمی‌شوند؛ " +
         "دسته‌های موجود هم جایگزین نمی‌شوند. بازیابی فعلی یک عملیات یکپارچهٔ بازگشت‌پذیر نیست."
+
+private fun mergeIssueMessage(issues: List<V3MergeIssue>): String =
+    issues.take(5).joinToString("؛ ") {
+        val detail = when (it.code) {
+            V3MergeIssueCode.CONFLICT -> "رکورد هم‌شناسه متفاوت است"
+            V3MergeIssueCode.INVALID_REFERENCE -> "اتصال به حساب یا دسته نامعتبر است"
+            V3MergeIssueCode.STALE_BASELINE, V3MergeIssueCode.PLAN_ALREADY_USED -> "اطلاعات پس از بررسی تغییر کرده؛ دوباره بررسی کنید"
+            V3MergeIssueCode.DUPLICATE_IDENTITY -> "شناسه تکراری است"
+            V3MergeIssueCode.INVALID_INPUT -> "مقدار نامعتبر است"
+            V3MergeIssueCode.READ_FAILED -> "خواندن اطلاعات ناموفق بود"
+            V3MergeIssueCode.WRITE_FAILED -> "ثبت تأیید نشد؛ وضعیت را دوباره بررسی کنید"
+            V3MergeIssueCode.FINALIZATION_WARNING -> "پایان عملیات نیازمند بررسی دوباره است"
+        }
+        "$detail [${it.table}${it.key?.let { k -> ": $k" } ?: ""}${it.field?.let { f -> " / $f" } ?: ""}]"
+    }
+
+private fun mergeSummaryText(summary: V3MergeSummary): String =
+    "جدید: ${summary.newRows} • یکسان: ${summary.identical} • فقط در گوشی: ${summary.retained}\n" +
+        summary.tables.entries.joinToString("\n") { (table, count) ->
+            "$table: ${count.newRows} جدید، ${count.identical} یکسان، ${count.retained} حفظ‌شده"
+        }
 
 private fun rejectedBackupMessage(rejected: BackupImport.Rejected): String {
     val detail = when (rejected.issue) {
@@ -122,6 +143,16 @@ internal fun BackupSheet(
     var error by remember { mutableStateOf("") }
     var pendingRestore by remember { mutableStateOf<BackupImport.Accepted?>(null) }
     var restoreBusy by remember { mutableStateOf(false) }
+    var v3Input by remember { mutableStateOf<CompleteBackupV3?>(null) }
+    var v3PrimaryPlan by remember { mutableStateOf<V3PrimaryMergePlan?>(null) }
+    var v3BudgetPlan by remember { mutableStateOf<V3BudgetMergePlan?>(null) }
+    var v3Progress by remember { mutableStateOf(V3RestoreProgress()) }
+    fun clearV3() {
+        v3Input = null
+        v3PrimaryPlan = null
+        v3BudgetPlan = null
+        v3Progress = V3RestoreProgress()
+    }
     var showExportSheet by remember { mutableStateOf(false) }
     var pendingExport by remember {
         mutableStateOf<Pair<ExportRange, ExportContent>?>(null)
@@ -172,27 +203,100 @@ internal fun BackupSheet(
     }
 
     fun createBackup() {
+        if (restoreBusy) return
+        restoreBusy = true
+        error = ""
+        message = ""
         scope.launch {
-            runCatching {
-                val data = BackupData(
-                    transactions = transactionRepository.getAll(),
-                    budgets = budgetRepository.getAllBudgets(),
-                    categories = transactionRepository.getCategories(),
-                    accounts = transactionRepository.getAccounts(),
-                    recurring = transactionRepository.getRecurring(),
-                    goals = transactionRepository.getGoals(),
-                    accountSmsSenders = transactionRepository.getAccountSmsLinks(),
-                    installments = transactionRepository.getInstallments(),
-                    plans = transactionRepository.getPlans(),
-                    notes = transactionRepository.getNotes()
-                )
-                writeBackupFile(context, fullBackupToJson(data), System.currentTimeMillis())
-            }.onSuccess {
-                refreshFiles()
-                message = "پشتیبان نسخهٔ ۲ برای بخش‌های پشتیبانی‌شده ساخته شد؛ همهٔ داده‌ها را شامل نمی‌شود."
-            }.onFailure {
-                error = "ساخت پشتیبان ناموفق بود. دوباره تلاش کنید."
-            }
+            try {
+                val data = transactionRepository.captureManualBackupV3(budgetRepository)
+                val issues = withContext(Dispatchers.Default) { validateStandaloneV3(data) }
+                if (issues.isNotEmpty()) {
+                    error = "پشتیبان ساخته نشد؛ داده‌های موجود نیاز به بررسی دارند. " + mergeIssueMessage(issues)
+                } else {
+                    withContext(Dispatchers.IO) { writeVerifiedManualV3(context, data, System.currentTimeMillis()) }
+                    refreshFiles()
+                    message = "پشتیبان دستی نسخهٔ ۳ ساخته و بازخوانی شد: ۱۶ جدول، شامل بودجه‌ها. نسخه‌های قدیمی برنامه فایل نسخهٔ ۳ را نمی‌خوانند."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = "ساخت پشتیبان ناموفق بود؛ فایل ناقص منتشر نشد. دوباره تلاش کنید."
+            } finally { restoreBusy = false }
+        }
+    }
+
+    fun reviewPrimary(data: CompleteBackupV3) {
+        scope.launch {
+            try {
+                when (val preview = transactionRepository.reviewPrimaryV3(data.primary)) {
+                    is V3MergePreview.Ready -> v3PrimaryPlan = preview.plan
+                    is V3MergePreview.Rejected -> {
+                        error = "ورود داده‌های اصلی انجام نشد. " + mergeIssueMessage(preview.issues)
+                    }
+                }
+            } finally { restoreBusy = false }
+        }
+    }
+
+    fun applyPrimary(plan: V3PrimaryMergePlan) {
+        if (restoreBusy) return
+        restoreBusy = true
+        v3PrimaryPlan = null
+        error = ""
+        scope.launch {
+            try {
+                val result = transactionRepository.applyPrimaryV3(plan)
+                v3Progress = V3RestoreProgress(primary = result)
+                when (result) {
+                    is V3MergeApply.Applied -> {
+                        message = "داده‌های اصلی: ${result.summary.newRows} رکورد جدید، ${result.summary.identical} یکسان؛ بودجه‌ها هنوز وارد نشده‌اند."
+                        onRestored()
+                    }
+                    is V3MergeApply.Rejected -> error = "داده‌های اصلی وارد نشدند. " + mergeIssueMessage(result.issues)
+                    is V3MergeApply.Failed -> error = "ورود داده‌های اصلی تأیید نشد. " + mergeIssueMessage(listOf(result.issue))
+                }
+            } finally { restoreBusy = false }
+        }
+    }
+
+    fun reviewBudgets() {
+        val data = v3Input ?: return
+        if (restoreBusy || !v3Progress.primaryCommitted) return
+        restoreBusy = true
+        error = ""
+        scope.launch {
+            try {
+                when (val preview = transactionRepository.reviewBudgetsV3(budgetRepository, data.budgets)) {
+                    is V3MergePreview.Ready -> v3BudgetPlan = preview.plan
+                    is V3MergePreview.Rejected -> error = "داده‌های اصلی ثبت شده‌اند؛ بودجه‌ها وارد نشدند. " + mergeIssueMessage(preview.issues)
+                }
+            } finally { restoreBusy = false }
+        }
+    }
+
+    fun applyBudgets(plan: V3BudgetMergePlan) {
+        if (restoreBusy || !v3Progress.primaryCommitted) return
+        restoreBusy = true
+        v3BudgetPlan = null
+        error = ""
+        scope.launch {
+            try {
+                val result = transactionRepository.applyBudgetsV3(budgetRepository, plan)
+                v3Progress = v3Progress.copy(budgets = result)
+                when (result) {
+                    is V3MergeApply.Applied -> {
+                        message = if (v3Progress.complete)
+                            "ورود دو بخش نسخهٔ ۳ پایان یافت؛ بودجه‌ها: ${result.summary.newRows} جدید، ${result.summary.identical} یکسان. داده‌های قبلی جایگزین نشدند."
+                        else
+                            "بودجه‌ها ثبت شدند؛ پایان عملیات نیازمند بررسی دوباره است."
+                        if (result.warning != null) error = mergeIssueMessage(listOf(result.warning))
+                        onRestored()
+                    }
+                    is V3MergeApply.Rejected -> error = "داده‌های اصلی ثبت شده‌اند؛ بودجه‌ها وارد نشدند. " + mergeIssueMessage(result.issues)
+                    is V3MergeApply.Failed -> error = "داده‌های اصلی ثبت شده‌اند؛ ورود بودجه‌ها تأیید نشد. " + mergeIssueMessage(listOf(result.issue))
+                }
+            } finally { restoreBusy = false }
         }
     }
 
@@ -241,18 +345,31 @@ internal fun BackupSheet(
         if (restoreBusy) return
         restoreBusy = true
         pendingRestore = null
+        clearV3()
         error = ""
         message = ""
         scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { inspectBackupImport(read()) }
+                val result = withContext(Dispatchers.IO) { inspectBackupDocument(read()) }
                 when (result) {
-                    is BackupImport.Rejected -> error = rejectedBackupMessage(result)
-                    is BackupImport.Accepted -> {
-                        if (result.recordCount == 0) {
+                    is BackupDocument.Rejected -> error = rejectedBackupMessage(result.issue)
+                    is BackupDocument.Older -> {
+                        if (result.accepted.recordCount == 0) {
                             error = "در فایل رکوردی برای ورود وجود ندارد؛ داده‌ای وارد نشد."
                         } else {
-                            pendingRestore = result
+                            pendingRestore = result.accepted
+                        }
+                    }
+                    is BackupDocument.V3 -> {
+                        val issues = withContext(Dispatchers.Default) { validateStandaloneV3(result.data) }
+                        if (issues.isNotEmpty()) {
+                            error = "فایل نسخهٔ ۳ دارای اتصال نامعتبر است؛ داده‌ای وارد نشد. " + mergeIssueMessage(issues)
+                        } else {
+                            v3Input = result.data
+                            when (val preview = transactionRepository.reviewPrimaryV3(result.data.primary)) {
+                                is V3MergePreview.Ready -> v3PrimaryPlan = preview.plan
+                                is V3MergePreview.Rejected -> error = "ورود داده‌های اصلی انجام نشد. " + mergeIssueMessage(preview.issues)
+                            }
                         }
                     }
                 }
@@ -332,6 +449,9 @@ internal fun BackupSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = SheetMuted
             )
+            Text("پشتیبان خودکار فعلاً نسخهٔ ۲ و ناقص است؛ پشتیبان دستی نسخهٔ ۳ شامل ۱۶ جدول داده است. " +
+                "نسخهٔ ۳ در نسخه‌های قدیمی برنامه قابل خواندن نیست. تنظیمات، کلیدها و مجوزهای گوشی در فایل نیستند؛ ثبت بودجه جداگانه است.",
+                style = MaterialTheme.typography.bodySmall, color = SheetMuted)
             Text(V2_COVERAGE_NOTICE, style = MaterialTheme.typography.bodySmall, color = SheetMuted)
             if (restoreBusy) Text("در حال بررسی یا ورود فایل…", color = SheetMuted)
             if (message.isNotEmpty()) {
@@ -339,6 +459,18 @@ internal fun BackupSheet(
             }
             if (error.isNotEmpty()) {
                 Text(error, style = MaterialTheme.typography.bodyMedium, color = Color(0xFFFB7185))
+            }
+            if (v3Input != null && !restoreBusy) {
+                if (!v3Progress.primaryCommitted && v3PrimaryPlan == null) {
+                    OutlinedButton(onClick = {
+                        restoreBusy = true
+                        error = ""
+                        reviewPrimary(v3Input!!)
+                    }) { Text("بررسی دوباره داده‌های اصلی") }
+                } else if (v3Progress.primaryCommitted && !v3Progress.complete && v3BudgetPlan == null) {
+                    Text("وضعیت: داده‌های اصلی ثبت شده‌اند؛ بازیابی دو بخشی هنوز کامل نیست.", color = SheetMuted)
+                    OutlinedButton(onClick = { reviewBudgets() }) { Text("بررسی جداگانه بودجه‌ها") }
+                }
             }
             Text(
                 "پشتیبان‌های اخیر",
@@ -368,7 +500,11 @@ internal fun BackupSheet(
                             )
                             Text(
                                 backupDisplaySize(listed.info.sizeBytes) +
-                                    if (listed.isAuto) " • خودکار" else "",
+                                    when {
+                                        listed.isAuto -> " • خودکار، نسخهٔ ۲ ناقص"
+                                        listed.info.name.startsWith("polino-v3-backup-") -> " • دستی، نسخهٔ ۳"
+                                        else -> " • دستی، نسخهٔ قدیمی"
+                                    },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SheetMuted
                             )
@@ -415,7 +551,7 @@ internal fun BackupSheet(
                 shape = RoundedCornerShape(28.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = SheetPurple)
             ) {
-                Text("ایجاد پشتیبان جدید (Export)", fontWeight = FontWeight.Bold)
+                Text("ایجاد پشتیبان دستی نسخهٔ ۳ (Export)", fontWeight = FontWeight.Bold)
             }
             OutlinedButton(
                 onClick = { pickFileLauncher.launch(arrayOf("application/json", "*/*")) },
@@ -486,6 +622,34 @@ internal fun BackupSheet(
             dismissButton = {
                 TextButton(onClick = { pendingRestore = null }) { Text("انصراف") }
             }
+        )
+    }
+
+    v3PrimaryPlan?.let { plan ->
+        AlertDialog(
+            onDismissRequest = { v3PrimaryPlan = null },
+            containerColor = SheetDark,
+            title = { Text("بررسی داده‌های اصلی نسخهٔ ۳") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("فقط رکوردهای جدید اضافه می‌شوند. داده‌های یکسان یا فقط روی گوشی حفظ می‌شوند. " +
+                    "بودجه‌ها جداگانه بررسی می‌شوند؛ هیچ مبلغی پرداخت یا تسویه نمی‌شود.")
+                Text(mergeSummaryText(plan.summary))
+            } },
+            confirmButton = { TextButton(onClick = { applyPrimary(plan) }) { Text("تأیید ورود داده‌های اصلی") } },
+            dismissButton = { TextButton(onClick = { v3PrimaryPlan = null }) { Text("انصراف") } }
+        )
+    }
+    v3BudgetPlan?.let { plan ->
+        AlertDialog(
+            onDismissRequest = { v3BudgetPlan = null },
+            containerColor = SheetDark,
+            title = { Text("بررسی مستقل بودجه‌های نسخهٔ ۳") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("داده‌های اصلی قبلاً ثبت شده‌اند. بودجه‌ها در عملیات مستقل ثبت می‌شوند؛ انصراف بودجه‌ها داده‌های اصلی را برنمی‌گرداند.")
+                Text(mergeSummaryText(plan.summary))
+            } },
+            confirmButton = { TextButton(onClick = { applyBudgets(plan) }) { Text("تأیید ورود بودجه‌ها") } },
+            dismissButton = { TextButton(onClick = { v3BudgetPlan = null }) { Text("انصراف بودجه‌ها") } }
         )
     }
 

@@ -123,7 +123,7 @@ class CompleteBackupV3Test {
     }
 }
 
-private fun completeFixtureV3(): CompleteBackupV3 {
+internal fun completeFixtureV3(): CompleteBackupV3 {
     val now = 1762300000000L
     return CompleteBackupV3(
         PrimaryBackupSnapshotV3(

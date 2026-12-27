@@ -4,9 +4,15 @@ import android.content.Context
 import androidx.room.Room
 
 internal class BudgetRepository(context: Context) {
-    private val dao = Room.databaseBuilder(
+    private val database = Room.databaseBuilder(
         context.applicationContext, BudgetDatabase::class.java, "polino_budgets_db"
-    ).build().budgetDao()
+    ).build()
+    private val dao = database.budgetDao()
+    suspend fun snapshotV3() = snapshotBudgetsV3(database)
+    suspend fun reviewV3(primary: PolinoDatabase, input: List<BudgetEntity>) =
+        V3BudgetMergePlan.review(primary, database, input)
+    suspend fun applyV3(primary: PolinoDatabase, plan: V3BudgetMergePlan) =
+        plan.apply(primary, database)
 
     suspend fun getBudgets(yearMonth: String): List<BudgetEntity> =
         dao.getForMonth(yearMonth)

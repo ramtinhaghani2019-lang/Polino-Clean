@@ -1,8 +1,7 @@
 package com.polino.app.data
 
 /**
- * Internal V3 decoder. It has no write operations and is not called by
- * inspectBackupImport or any current backup/restore screen.
+ * Strict V3 decoder, with no write operations; called by the file-entry classifier.
  */
 internal fun decodeCompleteBackupV3(raw: String): CompleteV3Result<CompleteBackupV3> {
     if (raw.length > MAX_IMPORT_BYTES || raw.toByteArray(Charsets.UTF_8).size > MAX_IMPORT_BYTES)

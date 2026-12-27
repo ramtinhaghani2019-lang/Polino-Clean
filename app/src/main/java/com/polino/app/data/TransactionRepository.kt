@@ -35,6 +35,18 @@ internal class TransactionRepository(context: Context) {
         PolinoDatabase.MIGRATION_21_22,
         PolinoDatabase.MIGRATION_22_23
     ).build()
+    suspend fun captureManualBackupV3(budgets: BudgetRepository): CompleteBackupV3 =
+        database.withTransaction {
+            CompleteBackupV3(readPrimaryRowsInTransactionV3(database), budgets.snapshotV3())
+        }
+
+    suspend fun reviewPrimaryV3(input: PrimaryBackupSnapshotV3) = V3PrimaryMergePlan.review(database, input)
+    suspend fun applyPrimaryV3(plan: V3PrimaryMergePlan) = plan.apply(database)
+    suspend fun reviewBudgetsV3(budgets: BudgetRepository, input: List<BudgetEntity>) =
+        budgets.reviewV3(database, input)
+    suspend fun applyBudgetsV3(budgets: BudgetRepository, plan: V3BudgetMergePlan) =
+        budgets.applyV3(database, plan)
+
     private val dao = database.transactionDao()
     private val accountDao = database.accountDao()
     private val categoryDao = database.categoryDao()

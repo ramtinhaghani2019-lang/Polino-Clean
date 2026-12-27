@@ -3,8 +3,7 @@ package com.polino.app.data
 import androidx.room.withTransaction
 
 /**
- * Internal V3 contract only. Never used by the current UI/export/autosave.
- * Restore planning and conflict handling are intentionally a separate stage.
+ * Complete V3 Room codec, used by manual backup/merge. Autosave remains V2.
  */
 internal data class PrimaryBackupSnapshotV3(
     val transactions: List<TransactionEntity>,

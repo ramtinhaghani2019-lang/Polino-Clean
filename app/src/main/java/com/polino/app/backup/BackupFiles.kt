@@ -1,6 +1,11 @@
 package com.polino.app.backup
 
 import android.content.Context
+import android.system.Os
+import android.system.ErrnoException
+import android.system.OsConstants
+import com.polino.app.data.*
+import java.io.FileOutputStream
 import java.io.File
 import java.util.Locale
 
@@ -11,7 +16,7 @@ data class BackupFileInfo(
     val createdMillis: Long
 )
 
-private val BACKUP_NAME_REGEX = Regex("^polino-backup-(\\d+)\\.json$")
+private val BACKUP_NAME_REGEX = Regex("^polino-(?:v3-)?backup-(\\d+)\\.json$")
 
 /**
  * نام فایل پشتیبان برای زمان ساخت؛ زمان به‌صورت میلی‌ثانیه در نام می‌نشیند
@@ -59,4 +64,35 @@ fun writeBackupFile(context: Context, json: String, createdMillis: Long): File {
     val file = File(backupDir(context), backupFileName(createdMillis))
     file.writeText(json, Charsets.UTF_8)
     return file
+}
+
+/** Publish only a verified complete V3 file. Hard link creates a name atomically
+ * on the same private filesystem and fails if a name already exists. No overwrite.
+ * The temporary filename never matches the listed-backup pattern. */
+internal fun writeVerifiedManualV3(context: Context, data: CompleteBackupV3, createdMillis: Long): File {
+    require(validateStandaloneV3(data).isEmpty()) { "invalid standalone backup" }
+    val encoded = (encodeCompleteBackupV3(data) as? CompleteV3Result.Accepted<String>)?.value
+        ?: error("invalid backup")
+    val directory = backupDir(context)
+    val temporary = File.createTempFile(".polino-v3-", ".pending", directory)
+    try {
+        FileOutputStream(temporary).use { stream ->
+            stream.write(encoded.toByteArray(Charsets.UTF_8))
+            stream.fd.sync()
+        }
+        val checked = temporary.inputStream().use(::readBackupImportText)
+        require(checked == encoded && (inspectBackupDocument(checked) as? BackupDocument.V3)?.data == data)
+        for (i in 0L..999L) {
+            val file = File(directory, "polino-v3-backup-${Math.addExact(createdMillis, i)}.json")
+            try {
+                Os.link(temporary.absolutePath, file.absolutePath)
+                return file
+            } catch (e: ErrnoException) {
+                if (e.errno != OsConstants.EEXIST) throw e
+            }
+        }
+        error("no unique backup filename")
+    } finally {
+        temporary.delete()
+    }
 }

@@ -10,7 +10,7 @@ import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Internal insert-only V3 merge contract. Current app UI still does not accept or emit V3. */
+/** Insert-only V3 merge contract. */
 internal enum class V3MergeScope { PRIMARY, BUDGETS }
 internal enum class V3MergeIssueCode {
     INVALID_INPUT, CONFLICT, DUPLICATE_IDENTITY, INVALID_REFERENCE,
@@ -380,4 +380,12 @@ internal class V3BudgetMergePlan private constructor(
                 ?: V3MergeApply.Failed(scope, issue(V3MergeIssueCode.WRITE_FAILED, "budgets"))
         }
     }
+}
+
+/** A manually exported document must also be restorable into an empty database. */
+internal fun validateStandaloneV3(data: CompleteBackupV3): List<V3MergeIssue> {
+    invalidInput(data)?.let { return listOf(it) }
+    val primary = proposePrimary(emptyPrimary(), data.primary)
+    if (primary.issues.isNotEmpty()) return primary.issues
+    return proposeBudgets(emptyList(), data.budgets, data.primary.categories).issues
 }
