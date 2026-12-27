@@ -103,6 +103,7 @@ class PaymentUiTest {
                 repository.getDebts().single { it.id == debt.id }.settled
             }
             requireText("تسویه شد")
+            requireText("تسویه و تراکنش ثبت شد.")
             tap("بازگشت")
             requireText("مدیریت مالی")
             tap("اقساط")
@@ -111,6 +112,7 @@ class PaymentUiTest {
                 repository.getInstallments().single { it.id == installment.id }.paidCount == 1
             }
             requireText("تمام شد")
+            requireText("قسط و تراکنش هزینه ثبت شد.")
         }
         val rows = repository.getAll()
         assertEquals(2, rows.size)

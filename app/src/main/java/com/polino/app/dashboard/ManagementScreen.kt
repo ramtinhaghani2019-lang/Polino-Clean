@@ -137,7 +137,6 @@ import java.util.UUID
 import kotlinx.coroutines.launch
 import com.polino.app.data.TransactionRepository
 import com.polino.app.data.PaymentResult
-import android.widget.Toast
 import kotlinx.coroutines.CancellationException
 import com.polino.app.backup.BackupSheet
 import com.polino.app.security.SecuritySheet
@@ -176,6 +175,7 @@ fun ManagementScreen(
     var budgetCount by remember { mutableStateOf(0) }
     var installments by remember { mutableStateOf<List<InstallmentEntity>>(emptyList()) }
     var pendingInstallmentPayments by remember { mutableStateOf(setOf<String>()) }
+    var installmentPaymentMessage by remember { mutableStateOf("") }
     var debts by remember { mutableStateOf<List<DebtEntity>>(emptyList()) }
     var tasks by remember { mutableStateOf<List<TaskEntity>>(emptyList()) }
     var cheques by remember { mutableStateOf<List<ChequeReminderEntity>>(emptyList()) }
@@ -770,6 +770,10 @@ fun ManagementScreen(
             onDismissRequest = { showInstallmentsSheet = false },
             sheetState = installmentsSheetState
         ) {
+            if (installmentPaymentMessage.isNotBlank()) {
+                Text(installmentPaymentMessage, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.onSurface)
+            }
             LazyColumn(
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -862,6 +866,7 @@ fun ManagementScreen(
                                     onClick = {
                                         if (installment.id !in pendingInstallmentPayments) {
                                             pendingInstallmentPayments = pendingInstallmentPayments + installment.id
+                                            installmentPaymentMessage = "در حال ثبت قسط…"
                                             scope.launch {
                                                 try {
                                                     val result = repository.payInstallment(installment)
@@ -871,19 +876,19 @@ fun ManagementScreen(
                                                         PaymentResult.MISSING -> "این قسط دیگر وجود ندارد."
                                                         PaymentResult.INVALID -> "مبلغ یا تعداد اقساط معتبر نیست؛ پرداخت ثبت نشد."
                                                     }
-                                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                                    installmentPaymentMessage = message
                                                     try {
                                                         installments = repository.getInstallments()
                                                         transactions = repository.getAll()
                                                     } catch (e: CancellationException) {
                                                         throw e
                                                     } catch (_: Exception) {
-                                                        Toast.makeText(context, "تازه‌سازی انجام نشد؛ صفحه را دوباره باز کنید.", Toast.LENGTH_LONG).show()
+                                                        installmentPaymentMessage = "$message تازه‌سازی انجام نشد؛ صفحه را دوباره باز کنید."
                                                     }
                                                 } catch (e: CancellationException) {
                                                     throw e
                                                 } catch (_: Exception) {
-                                                    Toast.makeText(context, "پرداخت قسط ثبت نشد؛ دوباره بررسی کنید.", Toast.LENGTH_LONG).show()
+                                                    installmentPaymentMessage = "پرداخت قسط ثبت نشد؛ دوباره بررسی کنید."
                                                 } finally {
                                                     pendingInstallmentPayments = pendingInstallmentPayments - installment.id
                                                 }

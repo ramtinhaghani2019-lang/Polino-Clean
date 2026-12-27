@@ -57,7 +57,6 @@ import androidx.compose.ui.unit.dp
 import com.polino.app.data.DebtEntity
 import com.polino.app.data.TransactionRepository
 import com.polino.app.data.PaymentResult
-import android.widget.Toast
 import kotlinx.coroutines.CancellationException
 import com.polino.app.data.isDebtOverdue
 import com.polino.app.data.unsettledTotals
@@ -122,6 +121,7 @@ internal fun DebtsScreen(
     val repository = remember { TransactionRepository(context) }
     var debts by remember { mutableStateOf<List<DebtEntity>>(emptyList()) }
     var pendingSettlements by remember { mutableStateOf(setOf<String>()) }
+    var settlementMessage by remember { mutableStateOf("") }
     var showReceivable by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
     var showSheet by remember { mutableStateOf(false) }
@@ -143,6 +143,10 @@ internal fun DebtsScreen(
         ) {
             Button(onClick = onBack) { Text("بازگشت") }
             Text("طلب و بدهی", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
+        }
+        if (settlementMessage.isNotBlank()) {
+            Text(settlementMessage, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                color = MaterialTheme.colorScheme.onSurface)
         }
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -305,6 +309,7 @@ internal fun DebtsScreen(
                                         onClick = {
                                             if (debt.id !in pendingSettlements) {
                                                 pendingSettlements = pendingSettlements + debt.id
+                                                settlementMessage = "در حال ثبت تسویه…"
                                                 scope.launch {
                                                     try {
                                                         val result = repository.settleDebt(debt)
@@ -314,18 +319,18 @@ internal fun DebtsScreen(
                                                             PaymentResult.MISSING -> "این بدهی یا طلب دیگر وجود ندارد."
                                                             PaymentResult.INVALID -> "مبلغ معتبر نیست؛ تسویه ثبت نشد."
                                                         }
-                                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                                        settlementMessage = message
                                                         try {
                                                             debts = repository.getDebts()
                                                         } catch (e: CancellationException) {
                                                             throw e
                                                         } catch (_: Exception) {
-                                                            Toast.makeText(context, "تازه‌سازی انجام نشد؛ صفحه را دوباره باز کنید.", Toast.LENGTH_LONG).show()
+                                                            settlementMessage = "$message تازه‌سازی انجام نشد؛ صفحه را دوباره باز کنید."
                                                         }
                                                     } catch (e: CancellationException) {
                                                         throw e
                                                     } catch (_: Exception) {
-                                                        Toast.makeText(context, "تسویه ثبت نشد؛ دوباره بررسی کنید.", Toast.LENGTH_LONG).show()
+                                                        settlementMessage = "تسویه ثبت نشد؛ دوباره بررسی کنید."
                                                     } finally {
                                                         pendingSettlements = pendingSettlements - debt.id
                                                     }
