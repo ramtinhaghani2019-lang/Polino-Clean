@@ -124,8 +124,14 @@ class AutoBackupSafetyTest {
             // Existing marker is now set for today. Corrupt only our synthetic
             // current file and prove the marker alone cannot suppress a repair.
             context.contentResolver.openOutputStream(currentUri, "w")!!.use { it.write("synthetic-v2-corrupt".toByteArray()) }
+            // MediaStore "w" may overwrite without truncating. Preserve the
+            // provider's actual corrupted bytes, not an assumed file length.
+            val actualCorruptBytes = context.contentResolver.openInputStream(currentUri)!!.use { it.readBytes() }
+            val actualCorrupt = actualCorruptBytes.toString(Charsets.UTF_8)
+            assertTrue(actualCorrupt.startsWith("synthetic-v2-corrupt"))
+            assertTrue(inspectBackupDocument(actualCorrupt) is BackupDocument.Rejected)
             assertEquals(AutoBackupResult.CREATED, runDailyAutoBackupIfNeeded(context, repository, budgets, now + 22))
-            assertEquals("synthetic-v2-corrupt", readDocumentsBackupText(context, currentUri))
+            assertArrayEquals(actualCorruptBytes, context.contentResolver.openInputStream(currentUri)!!.use { it.readBytes() })
             val currentDayFiles = listDocumentsAutoBackups(context).filter { epochDay(it.info.createdMillis) == epochDay(now) }
             assertEquals(2, currentDayFiles.size)
             val repaired = currentDayFiles.single { it.uri != currentUri }
