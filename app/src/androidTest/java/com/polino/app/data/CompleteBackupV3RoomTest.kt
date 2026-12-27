@@ -35,7 +35,7 @@ class CompleteBackupV3RoomTest {
         var destination = primary(dstName)
         var destinationBudget = budget(dstBudgetName)
         try {
-            val wanted = completeFixtureV3()
+            val wanted = completeManualFixtureV3()
             assertTrue(captureCompleteBackupV3(source, sourceBudget).tableCounts().values.all { it == 0 })
             seedEmptyFixture(source, sourceBudget, wanted)
             val snapshot = captureCompleteBackupV3(source, sourceBudget)
@@ -169,7 +169,7 @@ class CompleteBackupV3RoomTest {
     }
 }
 
-internal fun completeFixtureV3(): CompleteBackupV3 {
+internal fun completeManualFixtureV3(): CompleteBackupV3 {
     val now = 1762300000000L
     return CompleteBackupV3(
         PrimaryBackupSnapshotV3(

@@ -44,7 +44,7 @@ class V3BackupUiTest {
         repository.addDebt(DebtEntity("fixture-debt", "fixture-person", 50L, true))
         budgets.setBudget("1405-08", "سایر", 600L)
         val stamp = System.currentTimeMillis() + 60000L
-        val fixture = completeFixtureV3().let {
+        val fixture = completeManualFixtureV3().let {
             it.copy(primary = it.primary.copy(recurring = it.primary.recurring.map { row -> row.copy(active = false) }))
         }
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
