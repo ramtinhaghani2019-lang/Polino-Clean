@@ -27,8 +27,8 @@ internal sealed class BackupImport {
     data class Rejected(val issue: BackupImportIssue, val row: Int? = null) : BackupImport()
 }
 
-private const val MAX_IMPORT_BYTES = 32 * 1024 * 1024
-private const val MAX_IMPORT_ROWS = 200_000
+internal const val MAX_IMPORT_BYTES = 32 * 1024 * 1024
+internal const val MAX_IMPORT_ROWS = 200_000
 private const val MAX_ROW_FIELDS = 64
 
 /** Read a bounded UTF-8 document; never silently replace invalid byte sequences. */
@@ -47,7 +47,7 @@ internal fun readBackupImportText(input: InputStream): String {
         .decode(ByteBuffer.wrap(output.toByteArray())).toString()
 }
 
-private class InvalidBackup(val issue: BackupImportIssue, val row: Int? = null) :
+internal class InvalidBackup(val issue: BackupImportIssue, val row: Int? = null) :
     IllegalArgumentException(issue.name)
 
 /** Strict, non-mutating classifier of the actual historical unversioned format and V2. */
@@ -61,7 +61,13 @@ internal fun inspectBackupImport(raw: String): BackupImport {
 }
 
 /** Both historical formats are flat arrays; nested values cannot be faithfully restored. */
-private class FlatBackupJson(private val input: String) {
+internal data class BackupDecimalToken(val token: String)
+
+/**
+ * The decimal grammar is enabled ONLY by the internal V3 codec.
+ * The file-import classifier retains its original integer-only behavior.
+ */
+internal class FlatBackupJson(private val input: String, private val allowDecimals: Boolean = false) {
     private var cursor = if (input.startsWith('\uFEFF')) 1 else 0
     private var row = 1
 
@@ -121,7 +127,7 @@ private class FlatBackupJson(private val input: String) {
             't' -> { literal("true"); true }
             'f' -> { literal("false"); false }
             'n' -> { literal("null"); null }
-            '-', in '0'..'9' -> integer()
+            '-', in '0'..'9' -> number()
             else -> bad()
         }
     }
@@ -131,7 +137,7 @@ private class FlatBackupJson(private val input: String) {
         cursor += value.length
     }
 
-    private fun integer(): Long {
+    private fun number(): Any {
         val start = cursor
         if (input[cursor] == '-') cursor++
         if (cursor >= input.length) bad()
@@ -142,7 +148,27 @@ private class FlatBackupJson(private val input: String) {
             if (input[cursor] !in '1'..'9') bad()
             while (cursor < input.length && input[cursor] in '0'..'9') cursor++
         }
-        return input.substring(start, cursor).toLongOrNull() ?: bad(BackupImportIssue.INVALID_VALUE)
+        var decimal = false
+        if (allowDecimals && cursor < input.length && input[cursor] == '.') {
+            decimal = true
+            cursor++
+            val digits = cursor
+            while (cursor < input.length && input[cursor] in '0'..'9') cursor++
+            if (cursor == digits) bad()
+        }
+        if (allowDecimals && cursor < input.length && input[cursor] in "eE") {
+            decimal = true
+            cursor++
+            if (cursor < input.length && input[cursor] in "+-") cursor++
+            val digits = cursor
+            while (cursor < input.length && input[cursor] in '0'..'9') cursor++
+            if (cursor == digits) bad()
+        }
+        val token = input.substring(start, cursor)
+        if (!decimal) token.toLongOrNull()?.let { return it }
+        if (!allowDecimals || token.length > 128) bad(BackupImportIssue.INVALID_VALUE)
+        // Keep the lexical value until the V3 field validator decides whether a Double is allowed.
+        return BackupDecimalToken(token)
     }
 
     private fun string(): String {
@@ -197,10 +223,40 @@ private class FlatBackupJson(private val input: String) {
     }
 }
 
-private class BackupRow(val values: Map<String, Any?>, val number: Int) {
+internal class BackupRow(val values: Map<String, Any?>, val number: Int) {
     fun fail(issue: BackupImportIssue): Nothing = throw InvalidBackup(issue, number)
     fun fields(vararg allowed: String) {
         if (values.keys.any { it !in allowed }) fail(BackupImportIssue.UNKNOWN_FIELD)
+    }
+    fun exactFields(vararg required: String) {
+        fields(*required)
+        if (values.keys != required.toSet()) fail(BackupImportIssue.REQUIRED_FIELD)
+    }
+
+    /** V3 only: quantity/price are true finite doubles, not integer coercions. */
+    fun finiteDouble(key: String): Double {
+        if (!values.containsKey(key)) fail(BackupImportIssue.REQUIRED_FIELD)
+        val raw = values[key]
+        val value = when (raw) {
+            is Long -> raw.toDouble()
+            is BackupDecimalToken -> {
+                val parsed = raw.token.toDoubleOrNull() ?: fail(BackupImportIssue.INVALID_VALUE)
+                if (parsed == 0.0) {
+                    // A nonzero decimal that underflowed to zero would silently lose value.
+                    val exact = try { java.math.BigDecimal(raw.token) }
+                        catch (_: NumberFormatException) { fail(BackupImportIssue.INVALID_VALUE) }
+                    if (exact.signum() != 0) fail(BackupImportIssue.INVALID_VALUE)
+                }
+                parsed
+            }
+            else -> fail(BackupImportIssue.INVALID_VALUE)
+        }
+        if (!value.isFinite()) fail(BackupImportIssue.INVALID_VALUE)
+        return value
+    }
+    fun nullableFiniteDouble(key: String): Double? {
+        if (!values.containsKey(key)) fail(BackupImportIssue.REQUIRED_FIELD)
+        return if (values[key] == null) null else finiteDouble(key)
     }
     fun text(key: String, default: String? = null, nonBlank: Boolean = false): String {
         if (!values.containsKey(key)) return default ?: fail(BackupImportIssue.REQUIRED_FIELD)
