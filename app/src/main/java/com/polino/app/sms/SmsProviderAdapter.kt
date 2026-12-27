@@ -86,55 +86,61 @@ internal suspend fun readSmsProviderPage(
     val arguments = if (request.exactSentMillis == null) arrayOf(request.afterRowId.toString())
         else arrayOf(request.afterRowId.toString(), request.exactSentMillis.toString())
     try {
-        val cursor = resolver.query(uri, OBSERVATION_COLUMNS.copyOf(), selection, arguments, "_id ASC")
-            ?: return@withContext SmsProviderPage.Failed(SmsAdapterFailure.NULL_CURSOR)
-        cursor.use {
-            it.requireProjection(OBSERVATION_COLUMNS)
-            val idIndex = it.requiredIndex("_id")
-            val senderIndex = it.requiredIndex("address")
-            val bodyIndex = it.requiredIndex("body")
-            val receivedIndex = it.requiredIndex("date")
-            val sentIndex = it.requiredIndex("date_sent")
-            val rows = mutableListOf<SmsProviderObservation>()
-            val seen = mutableSetOf<Long>()
-            var lastId = request.afterRowId
-            var rawChars = 0L
-            while (it.moveToNext()) {
-                // Peek only for existence; no raw body read or proof generation
-                // for the additional row. Caller must explicitly continue.
-                if (rows.size == request.limit)
-                    return@withContext SmsProviderPage.Partial(rows.toList(), lastId)
-                val number = rows.size + 1
-                val id = it.requiredLong(idIndex, number)
-                if (id <= 0L || id <= request.afterRowId)
-                    throw InvalidProviderRow(SmsAdapterFailure.MALFORMED_ROW, number)
-                if (!seen.add(id)) throw InvalidProviderRow(SmsAdapterFailure.DUPLICATE_ROW_ID, number)
-                if (id <= lastId) throw InvalidProviderRow(SmsAdapterFailure.INVALID_ROW_ORDER, number)
-                val received = it.requiredLong(receivedIndex, number)
-                // Android provider zero/null sent date represents unavailable
-                // sent-time evidence, never fabricated from the received date.
-                val sent = if (it.isNull(sentIndex)) null else it.requiredLong(sentIndex, number).let { value ->
-                    if (value == 0L) null else value
+        // ContentResolver.query may collapse a remote provider exception
+        // into null. A scoped client query preserves the distinction.
+        val client = resolver.acquireUnstableContentProviderClient(uri)
+            ?: return@withContext SmsProviderPage.Failed(SmsAdapterFailure.READ_FAILED)
+        client.use { provider ->
+            val cursor = provider.query(uri, OBSERVATION_COLUMNS.copyOf(), selection, arguments, "_id ASC")
+                ?: return@withContext SmsProviderPage.Failed(SmsAdapterFailure.NULL_CURSOR)
+            cursor.use {
+                it.requireProjection(OBSERVATION_COLUMNS)
+                val idIndex = it.requiredIndex("_id")
+                val senderIndex = it.requiredIndex("address")
+                val bodyIndex = it.requiredIndex("body")
+                val receivedIndex = it.requiredIndex("date")
+                val sentIndex = it.requiredIndex("date_sent")
+                val rows = mutableListOf<SmsProviderObservation>()
+                val seen = mutableSetOf<Long>()
+                var lastId = request.afterRowId
+                var rawChars = 0L
+                while (it.moveToNext()) {
+                    // Peek only for existence; no raw body read or proof generation
+                    // for the additional row. Caller must explicitly continue.
+                    if (rows.size == request.limit)
+                        return@withContext SmsProviderPage.Partial(rows.toList(), lastId)
+                    val number = rows.size + 1
+                    val id = it.requiredLong(idIndex, number)
+                    if (id <= 0L || id <= request.afterRowId)
+                        throw InvalidProviderRow(SmsAdapterFailure.MALFORMED_ROW, number)
+                    if (!seen.add(id)) throw InvalidProviderRow(SmsAdapterFailure.DUPLICATE_ROW_ID, number)
+                    if (id <= lastId) throw InvalidProviderRow(SmsAdapterFailure.INVALID_ROW_ORDER, number)
+                    val received = it.requiredLong(receivedIndex, number)
+                    // Android provider zero/null sent date represents unavailable
+                    // sent-time evidence, never fabricated from the received date.
+                    val sent = if (it.isNull(sentIndex)) null else it.requiredLong(sentIndex, number).let { value ->
+                        if (value == 0L) null else value
+                    }
+                    if (!isSmsProviderTimestampValid(received) ||
+                        (sent != null && !isSmsProviderTimestampValid(sent)) ||
+                        (request.exactSentMillis != null && sent != request.exactSentMillis))
+                        throw InvalidProviderRow(SmsAdapterFailure.MALFORMED_ROW, number)
+                    val sender = it.requiredText(senderIndex, number, MAX_OBSERVED_SENDER_CHARS)
+                    val body = it.requiredText(bodyIndex, number, MAX_OBSERVED_BODY_CHARS)
+                    val rowChars = sender.length.toLong() + body.length
+                    if (rawChars + rowChars > MAX_SMS_PROVIDER_PAGE_CHARS)
+                        return@withContext SmsProviderPage.Partial(rows.toList(), lastId)
+                    rawChars += rowChars
+                    when (val result = identity.token(id, received, sent, sender, body)) {
+                        is SmsTokenResult.Available -> rows += SmsProviderObservation(result.token, sender, body)
+                        is SmsTokenResult.Unavailable -> throw InvalidProviderRow(
+                            if (result.reason == SmsIdentityFailure.INVALID_FIELDS) SmsAdapterFailure.MALFORMED_ROW
+                            else SmsAdapterFailure.IDENTITY_UNAVAILABLE, number)
+                    }
+                    lastId = id
                 }
-                if (!isSmsProviderTimestampValid(received) ||
-                    (sent != null && !isSmsProviderTimestampValid(sent)) ||
-                    (request.exactSentMillis != null && sent != request.exactSentMillis))
-                    throw InvalidProviderRow(SmsAdapterFailure.MALFORMED_ROW, number)
-                val sender = it.requiredText(senderIndex, number, MAX_OBSERVED_SENDER_CHARS)
-                val body = it.requiredText(bodyIndex, number, MAX_OBSERVED_BODY_CHARS)
-                val rowChars = sender.length.toLong() + body.length
-                if (rawChars + rowChars > MAX_SMS_PROVIDER_PAGE_CHARS)
-                    return@withContext SmsProviderPage.Partial(rows.toList(), lastId)
-                rawChars += rowChars
-                when (val result = identity.token(id, received, sent, sender, body)) {
-                    is SmsTokenResult.Available -> rows += SmsProviderObservation(result.token, sender, body)
-                    is SmsTokenResult.Unavailable -> throw InvalidProviderRow(
-                        if (result.reason == SmsIdentityFailure.INVALID_FIELDS) SmsAdapterFailure.MALFORMED_ROW
-                        else SmsAdapterFailure.IDENTITY_UNAVAILABLE, number)
-                }
-                lastId = id
+                SmsProviderPage.Complete(rows.toList())
             }
-            SmsProviderPage.Complete(rows.toList())
         }
     } catch (e: CancellationException) {
         throw e
@@ -171,31 +177,35 @@ internal suspend fun discoverSmsAddresses(
     if (limit !in 1..MAX_SMS_PROVIDER_PAGE)
         return@withContext SmsAddressDiscovery.Failed(SmsAdapterFailure.INVALID_REQUEST)
     try {
-        val cursor = resolver.query(uri, ADDRESS_COLUMNS.copyOf(), null, null, null)
-            ?: return@withContext SmsAddressDiscovery.Failed(SmsAdapterFailure.NULL_CURSOR)
-        cursor.use {
-            it.requireProjection(ADDRESS_COLUMNS)
-            val index = it.requiredIndex("address")
-            val counts = linkedMapOf<String, Int>()
-            var examined = 0
-            fun result() = counts.map { (sender, count) -> SmsObservedSender(sender, count) }
-                .sortedWith(compareByDescending<SmsObservedSender> { row -> row.count }.thenBy { row -> row.sender })
-            while (it.moveToNext()) {
-                if (examined == limit)
-                    return@withContext SmsAddressDiscovery.Partial(result(), examined)
-                examined++
-                // Existing discovery ignores null/blank sender. Wrong type
-                // or oversized text is a malformed row, not empty success.
-                if (it.isNull(index)) continue
-                if (it.getType(index) != Cursor.FIELD_TYPE_STRING)
-                    throw InvalidProviderRow(SmsAdapterFailure.MALFORMED_ROW, examined)
-                val sender = it.getString(index)
-                if (sender.length > MAX_OBSERVED_SENDER_CHARS)
-                    throw InvalidProviderRow(SmsAdapterFailure.MALFORMED_ROW, examined)
-                val trimmed = sender.trim()
-                if (trimmed.isNotBlank()) counts[trimmed] = (counts[trimmed] ?: 0) + 1
+        val client = resolver.acquireUnstableContentProviderClient(uri)
+            ?: return@withContext SmsAddressDiscovery.Failed(SmsAdapterFailure.READ_FAILED)
+        client.use { provider ->
+            val cursor = provider.query(uri, ADDRESS_COLUMNS.copyOf(), null, null, null)
+                ?: return@withContext SmsAddressDiscovery.Failed(SmsAdapterFailure.NULL_CURSOR)
+            cursor.use {
+                it.requireProjection(ADDRESS_COLUMNS)
+                val index = it.requiredIndex("address")
+                val counts = linkedMapOf<String, Int>()
+                var examined = 0
+                fun result() = counts.map { (sender, count) -> SmsObservedSender(sender, count) }
+                    .sortedWith(compareByDescending<SmsObservedSender> { row -> row.count }.thenBy { row -> row.sender })
+                while (it.moveToNext()) {
+                    if (examined == limit)
+                        return@withContext SmsAddressDiscovery.Partial(result(), examined)
+                    examined++
+                    // Existing discovery ignores null/blank sender. Wrong type
+                    // or oversized text is a malformed row, not empty success.
+                    if (it.isNull(index)) continue
+                    if (it.getType(index) != Cursor.FIELD_TYPE_STRING)
+                        throw InvalidProviderRow(SmsAdapterFailure.MALFORMED_ROW, examined)
+                    val sender = it.getString(index)
+                    if (sender.length > MAX_OBSERVED_SENDER_CHARS)
+                        throw InvalidProviderRow(SmsAdapterFailure.MALFORMED_ROW, examined)
+                    val trimmed = sender.trim()
+                    if (trimmed.isNotBlank()) counts[trimmed] = (counts[trimmed] ?: 0) + 1
+                }
+                SmsAddressDiscovery.Complete(result(), examined)
             }
-            SmsAddressDiscovery.Complete(result(), examined)
         }
     } catch (e: CancellationException) {
         throw e
