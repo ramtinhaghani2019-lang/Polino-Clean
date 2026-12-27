@@ -1,6 +1,10 @@
 package com.polino.app.data
 
 import android.content.Context
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import com.polino.app.sms.*
 import androidx.room.Room
 import androidx.room.withTransaction
 import java.util.UUID
@@ -36,6 +40,23 @@ internal class TransactionRepository(context: Context) {
         PolinoDatabase.MIGRATION_22_23,
         PolinoDatabase.MIGRATION_23_24
     ).build()
+    private fun hasSmsReadPermission() = ContextCompat.checkSelfPermission(
+        appContext,Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+
+    private fun smsCoordinator() = SmsIngestionCoordinator(database,SmsProductionIdentityAccess,
+        ContentResolverSmsSource(appContext.contentResolver))
+
+    internal fun smsWorkflow() = SmsWorkflow(database,smsCoordinator(),::hasSmsReadPermission) {
+        discoverSmsAddresses(appContext.contentResolver)
+    }
+
+    internal suspend fun ingestVerifiedLiveSms(parts: List<SmsLivePart>): SmsCoordinatorResult =
+        if (!hasSmsReadPermission()) SmsCoordinatorResult.Blocked(SmsCoordinatorBlock.Provider(SmsAdapterFailure.DENIED))
+        else smsCoordinator().ingestLive(parts)
+
+    // Receiver owns its short-lived independent repository; Compose repositories are not closed by it.
+    internal fun closeReceiverRepository() { database.close() }
+
     suspend fun captureManualBackupV3(budgets: BudgetRepository): CompleteBackupV3 =
         database.withTransaction {
             CompleteBackupV3(readPrimaryRowsInTransactionV3(database), budgets.snapshotV3())

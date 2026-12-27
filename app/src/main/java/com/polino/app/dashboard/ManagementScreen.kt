@@ -11,11 +11,9 @@ import androidx.core.content.ContextCompat
 import com.polino.app.sms.SMS_ENABLED_KEY
 import com.polino.app.sms.SMS_PREFS_NAME
 import com.polino.app.sms.DetectedSender
-import com.polino.app.sms.detectSenders
 import com.polino.app.sms.isReadSmsPermanentlyDenied
 import com.polino.app.sms.openAppSettings
-import com.polino.app.sms.rescanInboxSms
-import com.polino.app.sms.scanInboxSms
+import com.polino.app.sms.SmsScanReport
 import com.polino.app.sms.SmsPatternSheet
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -217,93 +215,62 @@ fun ManagementScreen(
     var detectedSenders by remember { mutableStateOf<List<DetectedSender>?>(null) }
     var smsRescanMessage by remember { mutableStateOf("") }
     var smsDetectMessage by remember { mutableStateOf("") }
-    // مرحله ۱۱۸: عین تنظیمات — رد دائم دسترسی باعث می‌شود درخواست
-    // دوباره بی‌صدا رد شود؛ این پرچم ورق الگوها را وادار می‌کند کارت
-    // واضح با دکمه تنظیمات برنامه نشان دهد.
     var smsPermissionPermanentlyDenied by remember { mutableStateOf(false) }
     var pendingInboxAction by remember { mutableStateOf("") }
+    var smsReport by remember { mutableStateOf<SmsScanReport?>(null) }
+    var smsScanning by remember { mutableStateOf(false) }
+    var smsDiscovering by remember { mutableStateOf(false) }
+    val smsWorkflow = remember(repository) { repository.smsWorkflow() }
+    fun startDiscover() {
+        if (smsDiscovering) return
+        smsDiscovering=true
+        detectedSenders=null
+        smsDetectMessage="بررسی فرستنده‌های پیامک آغاز شد"
+        scope.launch {
+            try {
+                val result=smsDiscoveryPresentation(smsWorkflow.discover())
+                detectedSenders=result.rows; smsDetectMessage=result.message
+            } finally { smsDiscovering=false }
+        }
+    }
+    suspend fun refreshManagementSmsLedger() {
+        try { transactions=repository.getAll() }
+        catch(c: CancellationException) { throw c }
+        catch(_: Exception) { smsRescanMessage += "\nتازه‌سازی نمایش تراکنش‌ها ناموفق بود." }
+    }
+    fun startRescan(after: Long = 0L) {
+        if (smsScanning) return
+        smsScanning=true; smsReport=null; smsRescanMessage="بررسی پیامک‌ها آغاز شد."
+        scope.launch {
+            try {
+                val report=smsWorkflow.scan(after)
+                smsReport=report; smsRescanMessage=smsScanMessage(report)
+                refreshManagementSmsLedger()
+            } finally { smsScanning=false }
+        }
+    }
     val readSmsPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (!granted) {
-            if (pendingInboxAction == "detect") {
-                smsDetectMessage = "دسترسی خواندن پیامک داده نشده است."
-            } else if (pendingInboxAction == "rescan") {
-                smsRescanMessage = "دسترسی خواندن پیامک داده نشده است."
-            }
-            smsPermissionPermanentlyDenied = isReadSmsPermanentlyDenied(context)
-            pendingInboxAction = ""
+            if (pendingInboxAction == "detect") { detectedSenders=null; smsDetectMessage="دسترسی خواندن پیامک داده نشده است." }
+            else if (pendingInboxAction == "rescan") smsRescanMessage="دسترسی خواندن پیامک داده نشده است."
+            smsPermissionPermanentlyDenied=isReadSmsPermanentlyDenied(context)
+            pendingInboxAction=""
             return@rememberLauncherForActivityResult
         }
-        smsPermissionPermanentlyDenied = false
-        when (pendingInboxAction) {
-            "detect" -> {
-                pendingInboxAction = ""
-                // مرحله ۱۱۸: بازخورد فوری عین پرگار، هم‌زمان با شروع
-                // اسکن واقعی (نه به‌جای آن).
-                smsDetectMessage = "بررسی پیامک‌های اخیر آغاز شد"
-                scope.launch {
-                    detectedSenders = detectSenders(scanInboxSms(context))
-                    smsDetectMessage = if (detectedSenders.isNullOrEmpty()) {
-                        "فرستنده‌ای در صندوق پیامک پیدا نشد."
-                    } else {
-                        ""
-                    }
-                }
-            }
-            "rescan" -> {
-                pendingInboxAction = ""
-                scope.launch {
-                    val inserted = rescanInboxSms(context, repository)
-                    transactions = repository.getAll()
-                    smsRescanMessage = if (inserted > 0) {
-                        "$inserted تراکنش جدید ثبت شد."
-                    } else {
-                        "پیامک تازه‌ای پیدا نشد."
-                    }
-                }
-            }
-        }
+        smsPermissionPermanentlyDenied=false
+        val action=pendingInboxAction; pendingInboxAction=""
+        if (action=="detect") startDiscover()
+        else if (action=="rescan") startRescan()
     }
     fun runDetectSenders() {
-        if (ContextCompat.checkSelfPermission(
-                context, Manifest.permission.READ_SMS
-            ) == PackageManager.PERMISSION_GRANTED
-        ) {
-            // مرحله ۱۱۸: بازخورد فوری عین پرگار، هم‌زمان با شروع
-            // اسکن واقعی (نه به‌جای آن).
-            smsDetectMessage = "بررسی پیامک‌های اخیر آغاز شد"
-            scope.launch {
-                detectedSenders = detectSenders(scanInboxSms(context))
-                smsDetectMessage = if (detectedSenders.isNullOrEmpty()) {
-                    "فرستنده‌ای در صندوق پیامک پیدا نشد."
-                } else {
-                    ""
-                }
-            }
-        } else {
-            pendingInboxAction = "detect"
-            readSmsPermissionLauncher.launch(Manifest.permission.READ_SMS)
-        }
+        if (ContextCompat.checkSelfPermission(context,Manifest.permission.READ_SMS)==PackageManager.PERMISSION_GRANTED) startDiscover()
+        else { pendingInboxAction="detect"; readSmsPermissionLauncher.launch(Manifest.permission.READ_SMS) }
     }
     fun runRescanSms() {
-        if (ContextCompat.checkSelfPermission(
-                context, Manifest.permission.READ_SMS
-            ) == PackageManager.PERMISSION_GRANTED
-        ) {
-            scope.launch {
-                val inserted = rescanInboxSms(context, repository)
-                transactions = repository.getAll()
-                smsRescanMessage = if (inserted > 0) {
-                    "$inserted تراکنش جدید ثبت شد."
-                } else {
-                    "پیامک تازه‌ای پیدا نشد."
-                }
-            }
-        } else {
-            pendingInboxAction = "rescan"
-            readSmsPermissionLauncher.launch(Manifest.permission.READ_SMS)
-        }
+        if (ContextCompat.checkSelfPermission(context,Manifest.permission.READ_SMS)==PackageManager.PERMISSION_GRANTED) startRescan()
+        else { pendingInboxAction="rescan"; readSmsPermissionLauncher.launch(Manifest.permission.READ_SMS) }
     }
 
     LaunchedEffect(Unit) {
@@ -670,6 +637,16 @@ fun ManagementScreen(
                         }
                     )
                 }
+            }
+        }
+        item {
+            Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Button(onClick={runRescanSms()},enabled=!smsScanning,modifier=Modifier.fillMaxWidth()) {
+                    Text(if(smsScanning) "در حال بررسی…" else "بررسی مجدد پیامک‌ها")
+                }
+                if(smsRescanMessage.isNotEmpty()) Text(smsRescanMessage,style=MaterialTheme.typography.bodySmall)
+                SmsReviewActions(smsWorkflow,smsReport,smsScanning,onContinue={startRescan(it)},
+                    onLedgerChanged={scope.launch{refreshManagementSmsLedger()}})
             }
         }
         item {
@@ -2444,7 +2421,7 @@ internal fun AccountDetailSheet(
                                 }
                             } else if (detected.isEmpty()) {
                                 Text(
-                                    "فرستنده‌ای در صندوق پیامک پیدا نشد.",
+                                    "در محدوده بررسی‌شده فرستنده‌ای پیدا نشد.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = sheetMuted
                                 )

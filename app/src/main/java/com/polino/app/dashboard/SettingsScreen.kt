@@ -65,10 +65,8 @@ import com.polino.app.sms.DetectedSender
 import com.polino.app.sms.SMS_ENABLED_KEY
 import com.polino.app.sms.SMS_PREFS_NAME
 import com.polino.app.sms.SmsPatternSheet
-import com.polino.app.sms.detectSenders
 import com.polino.app.sms.isReadSmsPermanentlyDenied
 import com.polino.app.sms.openAppSettings
-import com.polino.app.sms.scanInboxSms
 import java.util.UUID
 import android.Manifest
 import android.content.pm.PackageManager
@@ -123,59 +121,36 @@ internal fun SettingsScreen(
     var patterns by remember { mutableStateOf<List<SmsPatternEntity>>(emptyList()) }
     var detectedSenders by remember { mutableStateOf<List<DetectedSender>?>(null) }
     var smsDetectMessage by remember { mutableStateOf("") }
-    // مرحله ۱۱۸: وقتی دسترسی به‌طور دائم رد شده باشد، درخواست دوباره
-    // بی‌صدا رد می‌شود و کاربر «هیچ اتفاقی نمی‌افتد» می‌بیند؛ این
-    // پرچم ورق الگوها را وادار می‌کند به‌جای خط کوچک کم‌رنگ، یک کارت
-    // واضح با دکمه باز کردن تنظیمات برنامه نشان دهد.
     var smsPermissionPermanentlyDenied by remember { mutableStateOf(false) }
     var pendingInboxAction by remember { mutableStateOf("") }
+    var smsDiscovering by remember { mutableStateOf(false) }
+    val smsWorkflow = remember(repository) { repository.smsWorkflow() }
+    fun startDiscover() {
+        if(smsDiscovering) return
+        smsDiscovering=true; detectedSenders=null; smsDetectMessage="بررسی فرستنده‌های پیامک آغاز شد"
+        scope.launch {
+            try {
+                val result=smsDiscoveryPresentation(smsWorkflow.discover())
+                detectedSenders=result.rows; smsDetectMessage=result.message
+            } finally { smsDiscovering=false }
+        }
+    }
     val readSmsPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (!granted) {
-            smsDetectMessage = "دسترسی خواندن پیامک داده نشده است."
-            smsPermissionPermanentlyDenied = isReadSmsPermanentlyDenied(context)
-            pendingInboxAction = ""
+            detectedSenders=null
+            smsDetectMessage="دسترسی خواندن پیامک داده نشده است."
+            smsPermissionPermanentlyDenied=isReadSmsPermanentlyDenied(context)
+            pendingInboxAction=""
             return@rememberLauncherForActivityResult
         }
-        smsPermissionPermanentlyDenied = false
-        if (pendingInboxAction == "detect") {
-            pendingInboxAction = ""
-            // مرحله ۱۱۸: بازخورد فوری عین پرگار — پیام همان لحظه
-            // نشان داده می‌شود، ولی فقط خبر شروع اسکن واقعی است؛
-            // اسکن واقعاً در کرون زیر اجرا می‌شود و نتیجه‌اش جای
-            // همین پیام می‌نشیند.
-            smsDetectMessage = "بررسی پیامک‌های اخیر آغاز شد"
-            scope.launch {
-                detectedSenders = detectSenders(scanInboxSms(context))
-                smsDetectMessage = if (detectedSenders.isNullOrEmpty()) {
-                    "فرستنده‌ای در صندوق پیامک پیدا نشد."
-                } else {
-                    ""
-                }
-            }
-        }
+        smsPermissionPermanentlyDenied=false
+        if(pendingInboxAction=="detect") { pendingInboxAction=""; startDiscover() }
     }
     fun runDetectSenders() {
-        if (ContextCompat.checkSelfPermission(
-                context, Manifest.permission.READ_SMS
-            ) == PackageManager.PERMISSION_GRANTED
-        ) {
-            // مرحله ۱۱۸: بازخورد فوری عین پرگار، هم‌زمان با شروع
-            // اسکن واقعی (نه به‌جای آن).
-            smsDetectMessage = "بررسی پیامک‌های اخیر آغاز شد"
-            scope.launch {
-                detectedSenders = detectSenders(scanInboxSms(context))
-                smsDetectMessage = if (detectedSenders.isNullOrEmpty()) {
-                    "فرستنده‌ای در صندوق پیامک پیدا نشد."
-                } else {
-                    ""
-                }
-            }
-        } else {
-            pendingInboxAction = "detect"
-            readSmsPermissionLauncher.launch(Manifest.permission.READ_SMS)
-        }
+        if(ContextCompat.checkSelfPermission(context,Manifest.permission.READ_SMS)==PackageManager.PERMISSION_GRANTED) startDiscover()
+        else { pendingInboxAction="detect"; readSmsPermissionLauncher.launch(Manifest.permission.READ_SMS) }
     }
     var smsEnabled by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }

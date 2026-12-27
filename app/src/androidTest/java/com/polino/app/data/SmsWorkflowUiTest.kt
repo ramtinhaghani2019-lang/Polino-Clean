@@ -1,0 +1,174 @@
+package com.polino.app.data
+
+import android.content.Context
+import android.net.Uri
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.room.Room
+import androidx.room.withTransaction
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.polino.app.BuildConfig
+import com.polino.app.dashboard.SmsReviewActions
+import com.polino.app.dashboard.smsScanMessage
+import com.polino.app.dashboard.smsDiscoveryPresentation
+import com.polino.app.sms.*
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@OptIn(ExperimentalTestApi::class)
+@RunWith(AndroidJUnit4::class)
+class SmsWorkflowUiTest {
+    @get:Rule val composeRule=createComposeRule()
+    private fun context(): Context {
+        assertTrue(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
+        return ApplicationProvider.getApplicationContext()
+    }
+    private fun uri(path:String)=Uri.parse("content://com.polino.app.test.fixture_sms/$path")
+    private class FixtureAccess : SmsIdentityAccess {
+        private val vault=DisposableSmsIdentityVault("stage133a_fixture_" + UUID.randomUUID())
+        private fun map(result: DisposableIdentityOpen) = when(result) {
+            is DisposableIdentityOpen.Ready -> SmsIdentityAccessResult.Available(result.signer)
+            DisposableIdentityOpen.Missing -> SmsIdentityAccessResult.Missing
+            else -> SmsIdentityAccessResult.Failed
+        }
+        override suspend fun openExisting()=map(vault.open(false,false))
+        override suspend fun createIfAbsent()=map(vault.open(false,true))
+        fun remove(){vault.removeFixtureAlias();assertFalse(vault.exists())}
+    }
+    private class FixtureSource(private val context:Context) : SmsObservationSource {
+        @Volatile var path="complete"
+        private fun actual()=ContentResolverSmsSource(context.contentResolver,
+            Uri.parse("content://com.polino.app.test.fixture_sms/$path"))
+        override suspend fun page(signer:SmsIdentitySigner,request:SmsProviderPageRequest)=actual().page(signer,request)
+        override suspend fun exact(signer:SmsIdentitySigner,rowId:Long)=actual().exact(signer,rowId)
+    }
+    private fun tap(label:String) {
+        val matcher=hasText(label,substring=true) and hasClickAction()
+        composeRule.waitUntil(10000){composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()}
+        composeRule.onAllNodes(matcher)[0].performClick()
+        composeRule.waitForIdle()
+    }
+    private fun requireText(label:String) {
+        composeRule.waitUntil(10000){composeRule.onAllNodes(hasText(label,substring=true)).fetchSemanticsNodes().isNotEmpty()}
+    }
+    private suspend fun awaitState(condition:suspend ()->Boolean) {
+        repeat(80){if(condition())return;delay(150)}
+        fail("Disposable SMS workflow did not reach expected DB state")
+    }
+
+    @Test fun actualSharedReviewDialogRequiresExplicitConfirmRequeriesAndContinues()=runBlocking {
+        val ctx=context();val name="stage133c2_fixture_"+UUID.randomUUID()
+        val db=Room.databaseBuilder(ctx,PolinoDatabase::class.java,name).build()
+        val access=FixtureAccess();val source=FixtureSource(ctx)
+        try {
+            val t=FixtureSmsProvider.RECEIVED
+            db.withTransaction {
+                db.accountDao().upsert(AccountEntity("main","Fixture account"))
+                db.categoryDao().upsert(CategoryEntity("سایر",false))
+                db.transactionDao().insertPayment(TransactionEntity("fixture-old","Old fixture",100,true,"سایر",t,"main","keep"))
+            }
+            val coordinator=SmsIngestionCoordinator(db,access,source)
+            val allowed=java.util.concurrent.atomic.AtomicBoolean(true) // injected fixture predicate, no Android permission change
+            val workflow=SmsWorkflow(db,coordinator,{allowed.get()}){discoverSmsAddresses(ctx.contentResolver,uri=uri("address-only"))}
+            val initial=coordinator.scan(true,SmsScanBudget(pageSize=2,maxRows=2))
+            assertEquals(SmsScanCounts(pending=2),initial.counts)
+            assertEquals(SmsScanEnd.Bounded(SmsScanBound.ROWS),initial.end)
+            val refreshes=AtomicInteger()
+            composeRule.setContent {
+                MaterialTheme {
+                    var report by remember{mutableStateOf(initial)}
+                    var busy by remember{mutableStateOf(false)}
+                    val scope=rememberCoroutineScope()
+                    Column {
+                        Text(smsScanMessage(report))
+                        SmsReviewActions(workflow,report,busy,onContinue={after->
+                            busy=true
+                            scope.launch { try{report=workflow.scan(after)}finally{busy=false} }
+                        },onLedgerChanged={refreshes.incrementAndGet()})
+                    }
+                }
+            }
+            requireText("بررسی کامل نشده است")
+            tap("بررسی موارد معلق پیامک")
+            tap("بررسی مورد ۱")
+            requireText("تراکنش مشابه قبلی")
+            requireText("Fixture account")
+            composeRule.onAllNodes(hasText("FIXTURE-BANK",substring=true)).assertCountEquals(0)
+            composeRule.onAllNodes(hasText("واریز 100 تومان",substring=true)).assertCountEquals(0)
+            tap("ثبت جداگانه")
+            requireText("سابقه قبلی حذف یا به پیامک متصل نمی‌شود")
+            assertEquals(1,db.transactionDao().getAll().size)
+            assertEquals(2,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.PENDING_REVIEW.name})
+            tap("تأیید ثبت جداگانه")
+            awaitState{db.transactionDao().getAll().size==2}
+            requireText("تراکنش جداگانه ثبت شد")
+            assertEquals("keep",db.transactionDao().getAll().single{it.id=="fixture-old"}.note)
+
+            // Re-query after preview: changed provider source blocks even metadata-only dismissal.
+            tap("بررسی مورد ۱")
+            tap("رد این مورد")
+            source.path="exact-stale"
+            tap("تأیید رد")
+            requireText("پیامک اصلی تغییر کرده است")
+            assertEquals(2,db.transactionDao().getAll().size)
+            assertEquals(1,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.PENDING_REVIEW.name})
+            source.path="complete"
+            tap("بررسی مورد ۱")
+            tap("رد این مورد")
+            allowed.set(false)
+            tap("تأیید رد")
+            requireText("دسترسی خواندن پیامک در دسترس نیست")
+            assertEquals(1,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.PENDING_REVIEW.name})
+            allowed.set(true)
+            tap("بررسی مورد ۱")
+            tap("رد این مورد")
+            assertEquals(1,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.PENDING_REVIEW.name})
+            tap("تأیید رد")
+            awaitState{db.smsProvenanceDao().all().any{it.status==SmsBindingStatus.DISMISSED.name}}
+            requireText("مورد رد شد")
+            requireText("مورد معلق وجود ندارد")
+            assertEquals(2,db.transactionDao().getAll().size)
+            tap("بستن")
+            tap("ادامه بررسی پیامک‌ها")
+            awaitState{db.transactionDao().getAll().size==5}
+            requireText("بررسی تا پایان محدوده خوانده‌شده انجام شد")
+            assertEquals(5,db.smsProvenanceDao().all().size)
+            assertEquals(4,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.RECORDED.name})
+            assertEquals("keep",db.transactionDao().getAll().single{it.id=="fixture-old"}.note)
+            assertTrue(refreshes.get()>=2)
+        } finally {db.close();access.remove();ctx.deleteDatabase(name)}
+    }
+
+    @Test fun actualAddressOnlyDiscoveryReportsPartialAndDeniedWithoutLedgerMutation()=runBlocking {
+        val ctx=context();val name="stage133c2_fixture_"+UUID.randomUUID()
+        val db=Room.databaseBuilder(ctx,PolinoDatabase::class.java,name).build();val access=FixtureAccess()
+        try {
+            val allowed=java.util.concurrent.atomic.AtomicBoolean(true)
+            val source=FixtureSource(ctx)
+            val coordinator=SmsIngestionCoordinator(db,access,source)
+            val workflow=SmsWorkflow(db,coordinator,{allowed.get()}){discoverSmsAddresses(ctx.contentResolver,limit=1,uri=uri("address-only"))}
+            val partial=smsDiscoveryPresentation(workflow.discover())
+            assertEquals(listOf(DetectedSender("A",1)),partial.rows)
+            assertTrue(partial.message.contains("این فهرست کامل نیست"))
+            allowed.set(false)
+            val denied=smsDiscoveryPresentation(workflow.discover())
+            assertNull(denied.rows);assertTrue(denied.message.contains("دسترسی"))
+            assertEquals(SmsScanEnd.Failed(SmsCoordinatorBlock.Provider(SmsAdapterFailure.DENIED)),workflow.scan().end)
+            assertTrue(db.transactionDao().getAll().isEmpty())
+            assertTrue(db.smsProvenanceDao().all().isEmpty())
+            assertTrue(db.smsPatternDao().getAll().isEmpty())
+            assertTrue(db.accountSmsSenderDao().getAll().isEmpty())
+            assertEquals(SmsIdentityAccessResult.Missing,access.openExisting())
+        } finally {db.close();access.remove();ctx.deleteDatabase(name)}
+    }
+}

@@ -113,6 +113,8 @@ internal class SmsCoordinatorPendingPlan internal constructor(
     val financial: SmsFinancialCandidate? get() = plan.financial
     val canRecordSeparately: Boolean get() = plan.canRecordSeparately
     val historicalCount: Int get() = plan.historicalCount
+    val accountName: String? get() = plan.accountName
+    val reason: SmsReviewReason? get() = plan.reason
     internal fun claim(owner: SmsIngestionCoordinator): SmsPendingPlan? =
         plan.takeIf { owner === coordinator && used.compareAndSet(false,true) }
     suspend fun apply(action: SmsPendingAction): SmsCoordinatorResult = coordinator.apply(this,action)

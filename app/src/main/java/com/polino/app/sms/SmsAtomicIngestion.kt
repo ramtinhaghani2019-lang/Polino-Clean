@@ -55,6 +55,11 @@ internal class SmsPendingPlan internal constructor(
     val financial: SmsFinancialCandidate? get() =
         baseline.evidence.candidate.takeIf { canRecordSeparately }
     val historicalCount: Int get() = baseline.historicRows.size
+    val accountName: String? get() = financial?.let { candidate ->
+        baseline.accounts.singleOrNull { it.id == candidate.accountId }?.name
+    }
+    val reason: SmsReviewReason? get() = if (baseline.otherCategory == null && baseline.evidence.candidate != null)
+        SmsReviewReason.ROUTE_CATEGORY_MISSING else (baseline.decision as? SmsObservationDecision.Review)?.reason
     val canRecordSeparately: Boolean get() = baseline.otherCategory != null &&
         baseline.evidence.candidate != null &&
         (baseline.decision is SmsObservationDecision.Candidate ||

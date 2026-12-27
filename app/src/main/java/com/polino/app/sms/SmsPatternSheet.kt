@@ -152,7 +152,7 @@ internal fun SmsPatternSheet(
                         }
                         detectedSenders.isEmpty() -> {
                             Text(
-                                "فرستنده‌ای در صندوق پیامک پیدا نشد.",
+                                "در محدوده بررسی‌شده فرستنده‌ای پیدا نشد.",
                                 color = Color.White
                             )
                             OutlinedButton(onClick = onScanSenders) {

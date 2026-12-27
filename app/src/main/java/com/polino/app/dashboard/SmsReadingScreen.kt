@@ -59,9 +59,9 @@ import com.polino.app.sms.SMS_ENABLED_KEY
 import com.polino.app.sms.SMS_PREFS_NAME
 import com.polino.app.sms.isReadSmsPermanentlyDenied
 import com.polino.app.sms.openAppSettings
-import com.polino.app.sms.rescanInboxSms
+import com.polino.app.sms.SmsScanReport
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.CancellationException
 
 // مرحله ۱۱۸: رنگ‌های صفحه خوانش پیامک — همان مقادیر نمونه‌برداری‌شده
 // از پرگار در مرحله ۱۱۴ (کارت گروهی تنظیمات) + سبز کاشی پیامک هاب.
@@ -88,12 +88,8 @@ private val SmsReadingTileGreen = Color(0xFF22C55E)
  * دسترسی دائماً رد شده، کارت واضح با دکمه باز کردن تنظیمات برنامه
  * نشان می‌دهد؛ و اسکن بدون بازخورد و بدون مهلت نمی‌ماند.
  *
- * بازخورد «بررسی پیامک‌های اخیر آغاز شد» فقط خبر شروع یک اسکن واقعی
- * است، نه جای آن: همان لحظه توست نشان داده می‌شود و اسکن واقعاً در
- * کرون زیر اجرا می‌شود؛ اگر اسکن در ۳۰ ثانیه تمام نشد، به‌جای سکوت
- * خطای واقعی نشان داده می‌شود. (حلقه خواندن صندوق نقطه تعلیق ندارد،
- * پس پس از مهلت ممکن است در پس‌زمینه تمام شود؛ نتیجه‌اش دور انداخته
- * می‌شود و تلاش دوباره کار می‌کند.)
+ * اسکن محدود با شمارش واقعی هر دسته و ادامه صریح؛ هر ردیف جداگانه
+ * بررسی و ثبت می‌شود و خطا یا پایان محدوده به‌معنی صندوق خالی نیست.
  */
 @Composable
 internal fun SmsReadingScreen(
@@ -109,6 +105,8 @@ internal fun SmsReadingScreen(
     var message by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var pendingRescan by remember { mutableStateOf(false) }
+    var smsReport by remember { mutableStateOf<SmsScanReport?>(null) }
+    val smsWorkflow = remember(repository) { repository.smsWorkflow() }
 
     fun refreshSmsState() {
         smsEnabled = context.getSharedPreferences(SMS_PREFS_NAME, Context.MODE_PRIVATE)
@@ -122,24 +120,24 @@ internal fun SmsReadingScreen(
     // اسکن واقعی را شروع می‌کند؛ فقط وقتی صدا زده می‌شود که دسترسی
     // داده شده باشد. بازخورد فوری همان لحظه نشان داده می‌شود و نتیجه
     // واقعی اسکن جای آن می‌نشیند.
-    fun startRescan() {
-        message = "بررسی پیامک‌های اخیر آغاز شد"
-        error = ""
-        scanning = true
-        Toast.makeText(context, "بررسی پیامک‌های اخیر آغاز شد", Toast.LENGTH_SHORT).show()
+    suspend fun refreshReadingSmsLedger() {
+        try { repository.getAll() }
+        catch(c: CancellationException) { throw c }
+        catch(_: Exception) { error="تازه‌سازی اطلاعات تراکنش‌ها ناموفق بود." }
+    }
+    fun startRescan(after: Long = 0L) {
+        if(scanning) return
+        message="بررسی پیامک‌های اخیر آغاز شد"
+        error=""; scanning=true; smsReport=null
+        Toast.makeText(context,message,Toast.LENGTH_SHORT).show()
         scope.launch {
-            val inserted = withTimeoutOrNull(30_000L) {
-                rescanInboxSms(context, repository)
-            }
-            scanning = false
-            if (inserted == null) {
-                message = ""
-                error = "بررسی پیامک طول کشید؛ دوباره تلاش کنید."
-            } else if (inserted > 0) {
-                message = "${persianNumber(inserted)} تراکنش جدید ثبت شد."
-            } else {
-                message = "پیامک تازه‌ای پیدا نشد."
-            }
+            try {
+                val report=smsWorkflow.scan(after)
+                smsReport=report
+                message=smsScanMessage(report)
+                // No cached ledger on this page; refresh the actual stored data for subsequent navigation.
+                refreshReadingSmsLedger()
+            } finally { scanning=false }
         }
     }
 
@@ -247,7 +245,7 @@ internal fun SmsReadingScreen(
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    "اگر این قابلیت را فعال کنید، پولینو می‌تواند پیامک‌های بانکی را بررسی کند و اطلاعات تراکنش‌های شما را به‌صورت خودکار استخراج و ثبت کند.",
+                    "پس از بررسی دستی اولیه و دسترسی موجود، پولینو فقط پیامک یکتای معتبر را ثبت می‌کند. موارد مبهم برای تصمیم شما باقی می‌مانند.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -280,7 +278,7 @@ internal fun SmsReadingScreen(
                             color = if (smsEnabled) SmsReadingGreen else Color.White
                         )
                         Text(
-                            if (smsEnabled) "خوانش پیامک فعال است و تراکنش‌های بانکی به‌طور خودکار ثبت می‌شوند."
+                            if (smsEnabled) "دریافت خودکار روشن است؛ برای آماده‌سازی شناسه امن یک‌بار بررسی دستی انجام دهید. موارد نامطمئن خودکار ثبت نمی‌شوند."
                             else "خوانش پیامک غیرفعال است؛ تراکنش‌های بانکی به‌صورت خودکار ثبت نمی‌شوند.",
                             style = MaterialTheme.typography.bodySmall,
                             color = SmsReadingMuted
@@ -436,6 +434,10 @@ internal fun SmsReadingScreen(
                     fontWeight = FontWeight.Bold
                 )
             }
+        }
+        item {
+            SmsReviewActions(smsWorkflow,smsReport,scanning,onContinue={startRescan(it)},
+                onLedgerChanged={scope.launch{refreshReadingSmsLedger()}})
         }
         item {
             if (smsEnabled) {

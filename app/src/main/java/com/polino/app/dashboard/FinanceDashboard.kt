@@ -97,7 +97,7 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import com.polino.app.sms.rescanInboxSms
+import com.polino.app.sms.SmsScanReport
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -113,6 +113,7 @@ import com.polino.app.data.dueYearMonths
 import com.polino.app.data.expenseCategoryNames
 import com.polino.app.data.incomeCategoryNames
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import java.util.UUID
 
 
@@ -183,6 +184,28 @@ fun FinanceDashboard(
     val homeScope = rememberCoroutineScope()
     var homeRescanMessage by remember { mutableStateOf("") }
     var homePendingRescan by remember { mutableStateOf(false) }
+    var homeSmsReport by remember { mutableStateOf<SmsScanReport?>(null) }
+    var homeSmsScanning by remember { mutableStateOf(false) }
+    val smsWorkflow = remember(repository) { repository.smsWorkflow() }
+    suspend fun refreshHomeSmsLedger() {
+        try { transactions=repository.getAll() }
+        catch(c: CancellationException) { throw c }
+        catch(_: Exception) { homeRescanMessage += "\nتازه‌سازی نمایش تراکنش‌ها ناموفق بود." }
+    }
+    fun startHomeRescan(after: Long = 0L) {
+        if (homeSmsScanning) return
+        homeSmsScanning = true
+        homeRescanMessage = "بررسی پیامک‌ها آغاز شد."
+        homeSmsReport = null
+        homeScope.launch {
+            try {
+                val report = smsWorkflow.scan(after)
+                homeSmsReport = report
+                homeRescanMessage = smsScanMessage(report)
+                refreshHomeSmsLedger()
+            } finally { homeSmsScanning = false }
+        }
+    }
     val homeReadSmsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -191,32 +214,15 @@ fun FinanceDashboard(
             homePendingRescan = false
         } else if (homePendingRescan) {
             homePendingRescan = false
-            homeScope.launch {
-                val inserted = rescanInboxSms(context, repository)
-                transactions = repository.getAll()
-                homeRescanMessage = if (inserted > 0) {
-                    "$inserted تراکنش جدید ثبت شد."
-                } else {
-                    "پیامک تازه‌ای پیدا نشد."
-                }
-            }
+            startHomeRescan()
         }
     }
     fun runHomeRescan() {
         if (ContextCompat.checkSelfPermission(
                 context, Manifest.permission.READ_SMS
             ) == PackageManager.PERMISSION_GRANTED
-        ) {
-            homeScope.launch {
-                val inserted = rescanInboxSms(context, repository)
-                transactions = repository.getAll()
-                homeRescanMessage = if (inserted > 0) {
-                    "$inserted تراکنش جدید ثبت شد."
-                } else {
-                    "پیامک تازه‌ای پیدا نشد."
-                }
-            }
-        } else {
+        ) startHomeRescan()
+        else {
             homePendingRescan = true
             homeReadSmsLauncher.launch(Manifest.permission.READ_SMS)
         }
@@ -366,10 +372,11 @@ fun FinanceDashboard(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { runHomeRescan() },
+                    enabled = !homeSmsScanning,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFA855F7))
                 ) {
-                    Text("بررسی مجدد پیامک‌ها")
+                    Text(if (homeSmsScanning) "در حال بررسی…" else "بررسی مجدد پیامک‌ها")
                 }
                 if (homeRescanMessage.isNotEmpty()) {
                     Text(
@@ -378,6 +385,9 @@ fun FinanceDashboard(
                         color = Color.White
                     )
                 }
+                SmsReviewActions(smsWorkflow,homeSmsReport,homeSmsScanning,
+                    onContinue={ startHomeRescan(it) },
+                    onLedgerChanged={ homeScope.launch { refreshHomeSmsLedger() } })
             }
         }
         item {
