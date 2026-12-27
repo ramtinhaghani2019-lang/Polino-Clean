@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -105,7 +106,20 @@ class SmsWorkflowUiTest {
 
     @Test fun actualSharedReviewDialogRequiresExplicitConfirmRequeriesAndContinues()=runBlocking {
         val ctx=context();val name="stage133c2_fixture_"+UUID.randomUUID()
-        val db=Room.databaseBuilder(ctx,PolinoDatabase::class.java,name).build()
+        // Passive test-only diagnostic: count bounded metadata SELECTs, never
+        // record SQL arguments or raw content. Default Room executors unchanged.
+        val pendingQueries=AtomicInteger()
+        val lastPendingQueryMillis=java.util.concurrent.atomic.AtomicLong(-1L)
+        val db=Room.databaseBuilder(ctx,PolinoDatabase::class.java,name)
+            .setQueryCallback(RoomDatabase.QueryCallback { sql, _ ->
+                if(sql.trimStart().startsWith("SELECT",ignoreCase=true) &&
+                    sql.contains("sms_provenance_v1",ignoreCase=true) &&
+                    sql.contains("LIMIT",ignoreCase=true)) {
+                    pendingQueries.incrementAndGet()
+                    lastPendingQueryMillis.set(android.os.SystemClock.elapsedRealtime())
+                }
+            }, java.util.concurrent.Executor { it.run() })
+            .build()
         val access=FixtureAccess();val source=FixtureSource(ctx)
         try {
             val t=FixtureSmsProvider.RECEIVED
@@ -139,9 +153,31 @@ class SmsWorkflowUiTest {
             // Prove the real underlying fixture has two pending sources before opening
             // the actual shared dialog; still require its real visible row and click.
             assertEquals(2,(workflow.pending() as SmsPendingList.Available).sources.size)
+            val beforeDialogQueryCount=pendingQueries.get()
+            assertTrue("Passive bounded SELECT diagnostic did not observe fixture pre-read",beforeDialogQueryCount>0)
+            val openedAt=android.os.SystemClock.elapsedRealtime()
             tap("بررسی موارد معلق پیامک")
             requireText("فقط اطلاعات استخراج‌شده نمایش داده می‌شود")
-            tap("بررسی مورد ${persianNumber(1)}")
+            try {
+                tap("بررسی مورد ${persianNumber(1)}")
+            } catch (original: AssertionError) {
+                // Diagnose only; never retry the UI action, substitute a
+                // result or turn the original missing control into a pass.
+                val failedAt=android.os.SystemClock.elapsedRealtime()
+                val beforeProbe=pendingQueries.get()
+                val lastBeforeProbe=lastPendingQueryMillis.get()
+                val probe=withTimeoutOrNull(4000L) { workflow.pending() }
+                val probeOutcome=when(probe) {
+                    null -> "timeout"
+                    SmsPendingList.Failed -> "failed"
+                    is SmsPendingList.Available -> "available count=${probe.sources.size}"
+                }
+                throw AssertionError("Initial shared-dialog pending read did not deliver actual control; "+
+                    "elapsedMillis=${failedAt-openedAt}; beforeDialogQueries=$beforeDialogQueryCount; "+
+                    "beforeProbeQueries=$beforeProbe; lastBeforeProbeSinceOpenMillis=${lastBeforeProbe-openedAt}; "+
+                    "probeResult=$probeOutcome; probeQueries=${pendingQueries.get()-beforeProbe}; "+
+                    "probeElapsedMillis=${android.os.SystemClock.elapsedRealtime()-failedAt}", original)
+            }
             requireText("تراکنش مشابه قبلی")
             requireText("Fixture account")
             composeRule.onAllNodes(hasText("FIXTURE-BANK",substring=true)).assertCountEquals(0)

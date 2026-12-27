@@ -8,6 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import androidx.test.uiautomator.StaleObjectException
@@ -51,15 +52,36 @@ class ReportsBackupSafetyUiTest {
         budgets.setBudget("1405-08", "سایر", 600L)
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
 
+        fun pickerDiagnostics(): String {
+            val xml = ByteArrayOutputStream()
+            runCatching { device.dumpWindowHierarchy(xml) }
+            val providerLog = runCatching {
+                device.executeShellCommand("logcat -d -s PolinoFixtureProvider:D DocumentsUI:E") + "\n" +
+                    device.executeShellCommand("logcat -d -b crash -s AndroidRuntime:E")
+            }.getOrDefault("")
+            return "package=${device.currentPackageName}\n${xml.toString("UTF-8").take(26000)}\n${providerLog.takeLast(12000)}"
+        }
+
         fun requireText(label: String, substring: Boolean = false) {
             try {
-                composeRule.waitUntil(15000) {
-                    composeRule.onAllNodes(hasText(label, substring = substring)).fetchSemanticsNodes().isNotEmpty()
+                composeRule.waitUntil(20000) {
+                    // A real DocumentsUI activity can still own the foreground
+                    // while its result is delivered. Only tolerate a transient
+                    // missing Compose root, never an assertion or other error.
+                    if (device.currentPackageName != context.packageName) false
+                    else try {
+                        composeRule.onAllNodes(hasText(label, substring = substring)).fetchSemanticsNodes().isNotEmpty()
+                    } catch (unready: IllegalStateException) {
+                        if (unready.message?.contains("No compose hierarchies found") == true) false else throw unready
+                    }
                 }
             } catch (e: Throwable) {
-                val roots = composeRule.onAllNodes(isRoot(), useUnmergedTree = true)
-                val dump = (0 until roots.fetchSemanticsNodes().size).joinToString("\n") { roots[it].printToString(20) }
-                throw AssertionError("Missing UI text: $label\n$dump", e)
+                val dump = runCatching {
+                    val roots = composeRule.onAllNodes(isRoot(), useUnmergedTree = true)
+                    (0 until roots.fetchSemanticsNodes().size).joinToString("\n") { roots[it].printToString(20) }
+                }.getOrDefault("Compose roots unavailable")
+                val actual = runCatching { pickerDiagnostics() }.getOrDefault("System hierarchy unavailable")
+                throw AssertionError("Missing UI text: $label\n$dump\n$actual", e)
             }
         }
 
@@ -93,15 +115,6 @@ class ReportsBackupSafetyUiTest {
 
 
 
-        fun pickerDiagnostics(): String {
-            val xml = ByteArrayOutputStream()
-            runCatching { device.dumpWindowHierarchy(xml) }
-            val providerLog = runCatching {
-                device.executeShellCommand("logcat -d -s PolinoFixtureProvider:D DocumentsUI:E") + "\n" +
-                    device.executeShellCommand("logcat -d -b crash -s AndroidRuntime:E")
-            }.getOrDefault("")
-            return "package=${device.currentPackageName}\n${xml.toString("UTF-8").take(26000)}\n${providerLog.takeLast(12000)}"
-        }
         // DocumentsUI asynchronously refreshes root/row nodes. Always
         // reacquire the specific real UI node immediately before clicking.
         fun clickFresh(find: () -> UiObject2?, timeoutMs: Long): Boolean {
@@ -122,10 +135,41 @@ class ReportsBackupSafetyUiTest {
         }
         fun selectFixture(name: String) {
             tap("انتخاب فایل پشتیبان از حافظه (Import)")
+            val pickerPackages = setOf("com.android.documentsui", "com.google.android.documentsui")
+            val pickerDeadline = android.os.SystemClock.elapsedRealtime() + 15000L
+            while (device.currentPackageName !in pickerPackages && android.os.SystemClock.elapsedRealtime() < pickerDeadline)
+                Thread.sleep(150)
+            if (device.currentPackageName !in pickerPackages) fail("Actual picker did not become foreground:\n" + pickerDiagnostics())
             val prefix = name.substringBefore(".json")
             fun row(): UiObject2? = device.findObject(By.text(name))
                 ?: device.findObject(By.textContains(prefix))
                 ?: device.findObject(By.descContains(prefix))
+            // A successful UiObject2.click alone does not establish that the
+            // real picker accepted a document. API35 R01 got a DESC node
+            // but no openDocument call/actual app return before timeout.
+            fun clickDocumentAndWait(timeoutMs: Long): Boolean {
+                val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs
+                do {
+                    if (device.currentPackageName == context.packageName) return true
+                    try {
+                        val document = row()
+                        if (document != null && !document.visibleBounds.isEmpty) {
+                            document.click()
+                            val returnedBy = android.os.SystemClock.elapsedRealtime() + 6000L
+                            while (android.os.SystemClock.elapsedRealtime() < returnedBy) {
+                                if (device.currentPackageName == context.packageName) return true
+                                Thread.sleep(150)
+                            }
+                            // Still in external picker: no successful result.
+                            // Scroll/reacquire the actual visible file instead.
+                            return false
+                        }
+                    } catch (_: StaleObjectException) {
+                    }
+                    Thread.sleep(150)
+                } while (android.os.SystemClock.elapsedRealtime() < deadline)
+                return false
+            }
             fun rootMenu(): UiObject2? = device.findObject(By.desc("Show roots"))
                 ?: device.findObject(By.desc("Open navigation drawer"))
                 ?: listOf("com.android.documentsui", "com.google.android.documentsui").firstNotNullOfOrNull { pkg ->
@@ -133,13 +177,34 @@ class ReportsBackupSafetyUiTest {
                         it.contentDescription in setOf("Show roots", "Open navigation drawer")
                     }
                 }
+            // API26 DocumentsUI uses a scrollable 2-column grid: the
+            // fifth synthetic file can be below the 320x640 viewport.
+            // Reacquire the actual RecyclerView and specific row after
+            // each bounded scroll. Never choose by coordinates or fake URI.
+            fun locateByScrolling(): Boolean {
+                if (clickDocumentAndWait(1800)) return true
+                fun list(): UiObject2? = listOf("com.android.documentsui", "com.google.android.documentsui")
+                    .firstNotNullOfOrNull { pkg -> device.findObject(By.res(pkg, "dir_list").scrollable(true)) }
+                for (direction in listOf(Direction.DOWN, Direction.UP)) {
+                    repeat(5) {
+                        try {
+                            val current = list() ?: return@repeat
+                            current.scroll(direction, 0.75f)
+                        } catch (_: StaleObjectException) {
+                            // Refresh layout may recycle the old node.
+                        }
+                        if (clickDocumentAndWait(1300)) return true
+                    }
+                }
+                return false
+            }
             repeat(2) {
-                if (clickFresh(::row, 2000)) return
+                if (locateByScrolling()) return
                 if (!clickFresh(::rootMenu, 8000)) fail("Actual picker root drawer not opened\n" + pickerDiagnostics())
                 if (!clickFresh({ device.findObject(By.text("Polino Test Fixtures")) }, 12000))
                     fail("Test APK document provider root missing\n" + pickerDiagnostics())
-                // Wait for root navigation + provider child query, not fixed sleeps.
-                if (clickFresh(::row, 12000)) return
+                // Wait for root navigation + provider child query or actual list scroll.
+                if (locateByScrolling()) return
             }
             fail("Synthetic document not visible in actual picker: $name\n" + pickerDiagnostics())
         }
@@ -165,7 +230,7 @@ class ReportsBackupSafetyUiTest {
             val picker = setOf("com.android.documentsui", "com.google.android.documentsui")
             val deadline = System.currentTimeMillis() + 15000L
             while (device.currentPackageName !in picker && System.currentTimeMillis() < deadline) delay(150)
-            assertTrue("Actual document picker did not open: " + pickerDiagnostics(), device.currentPackageName in picker)
+            if (device.currentPackageName !in picker) fail("Actual document picker did not open: " + pickerDiagnostics())
             device.pressBack()
             requireText("پشتیبان‌گیری و بازیابی")
             composeRule.onAllNodes(hasText("بررسی داده‌های اصلی نسخهٔ ۴")).assertCountEquals(0)
