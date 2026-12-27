@@ -101,7 +101,8 @@ class BackupSafV4UiTest {
             val xml = ByteArrayOutputStream()
             runCatching { device.dumpWindowHierarchy(xml) }
             val providerLog = runCatching {
-                device.executeShellCommand("logcat -d -s PolinoFixtureProvider:D DocumentsUI:E")
+                device.executeShellCommand("logcat -d -s PolinoFixtureProvider:D DocumentsUI:E") + "\n" +
+                    device.executeShellCommand("logcat -d -b crash -s AndroidRuntime:E")
             }.getOrDefault("")
             return "package=${device.currentPackageName}\n${xml.toString("UTF-8").take(26000)}\n${providerLog.takeLast(12000)}"
         }
