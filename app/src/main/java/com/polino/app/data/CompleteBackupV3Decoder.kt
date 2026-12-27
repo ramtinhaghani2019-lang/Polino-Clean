@@ -13,13 +13,13 @@ internal fun decodeCompleteBackupV3(raw: String): CompleteV3Result<CompleteBacku
     }
 }
 
-private val V3_TABLES = listOf(
+internal val V3_TABLES = listOf(
     "transactions", "accounts", "categories", "recurring", "goals", "installments",
     "debts", "tasks", "events", "assets", "sms_patterns", "cheque_reminders",
     "account_sms_senders", "plans", "notes", "budgets"
 )
 
-private fun decodeV3Rows(rows: List<Map<String, Any?>>): CompleteBackupV3 {
+internal fun decodeV3Rows(rows: List<Map<String, Any?>>): CompleteBackupV3 {
     val first = rows.firstOrNull() ?: throw InvalidBackup(BackupImportIssue.INVALID_MARKER, 1)
     val header = BackupRow(first, 1)
     val version = first["backupVersion"]

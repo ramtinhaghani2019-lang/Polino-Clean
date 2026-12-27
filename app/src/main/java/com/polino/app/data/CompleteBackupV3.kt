@@ -99,7 +99,7 @@ internal sealed class CompleteV3Result<out T> {
     data class Rejected(val issue: BackupImportIssue, val row: Int? = null) : CompleteV3Result<Nothing>()
 }
 
-private class CompleteV3Writer {
+internal class CompleteV3Writer {
     private val out = StringBuilder("[")
     private var row = 0
 
@@ -139,49 +139,7 @@ internal fun encodeCompleteBackupV3(data: CompleteBackupV3): CompleteV3Result<St
     return try {
         val w = CompleteV3Writer()
         w.row("backupVersion" to 3, *data.tableCounts().map { it.key to it.value }.toTypedArray())
-        with(data.primary) {
-            transactions.forEach { t -> w.row("type" to "transaction", "id" to t.id,
-                "title" to t.title, "amount" to t.amount, "income" to t.income, "category" to t.category,
-                "dateMillis" to t.dateMillis, "accountId" to t.accountId, "note" to t.note, "store" to t.store) }
-            accounts.forEach { a -> w.row("type" to "account", "id" to a.id,
-                "name" to a.name, "bankName" to a.bankName) }
-            categories.forEach { c -> w.row("type" to "category", "name" to c.name,
-                "isIncome" to c.isIncome, "isInvestment" to c.isInvestment, "parentId" to c.parentId,
-                "iconKey" to c.iconKey, "colorArgb" to c.colorArgb) }
-            recurring.forEach { r -> w.row("type" to "recurring", "id" to r.id,
-                "title" to r.title, "amount" to r.amount, "income" to r.income, "category" to r.category,
-                "accountId" to r.accountId, "dayOfMonth" to r.dayOfMonth, "startYearMonth" to r.startYearMonth,
-                "lastAppliedYearMonth" to r.lastAppliedYearMonth, "active" to r.active) }
-            goals.forEach { g -> w.row("type" to "goal", "id" to g.id,
-                "name" to g.name, "target" to g.target, "accountId" to g.accountId, "savedAmount" to g.savedAmount,
-                "dueMillis" to g.dueMillis, "priority" to g.priority, "category" to g.category, "note" to g.note) }
-            installments.forEach { i -> w.row("type" to "installment", "id" to i.id,
-                "title" to i.title, "totalAmount" to i.totalAmount, "monthCount" to i.monthCount,
-                "paidCount" to i.paidCount, "bankName" to i.bankName, "installmentAmount" to i.installmentAmount,
-                "startMillis" to i.startMillis, "accountId" to i.accountId) }
-            debts.forEach { d -> w.row("type" to "debt", "id" to d.id,
-                "personName" to d.personName, "amount" to d.amount, "isReceivable" to d.isReceivable,
-                "settled" to d.settled, "accountId" to d.accountId, "dueMillis" to d.dueMillis) }
-            tasks.forEach { t -> w.row("type" to "task", "id" to t.id,
-                "title" to t.title, "dueMillis" to t.dueMillis, "done" to t.done) }
-            events.forEach { e -> w.row("type" to "event", "id" to e.id,
-                "title" to e.title, "dateMillis" to e.dateMillis, "note" to e.note) }
-            assets.forEach { a -> w.row("type" to "asset", "id" to a.id,
-                "name" to a.name, "assetType" to a.type, "unit" to a.unit, "quantity" to a.quantity,
-                "buyPrice" to a.buyPrice, "currentPrice" to a.currentPrice, "accountId" to a.accountId, "note" to a.note) }
-            smsPatterns.forEach { p -> w.row("type" to "smsPattern", "id" to p.id,
-                "sender" to p.sender, "keywords" to p.keywords, "isFinancial" to p.isFinancial, "isIncome" to p.isIncome) }
-            chequeReminders.forEach { c -> w.row("type" to "chequeReminder", "id" to c.id,
-                "title" to c.title, "amount" to c.amount, "dueMillis" to c.dueMillis, "settled" to c.settled, "note" to c.note) }
-            accountSmsSenders.forEach { l -> w.row("type" to "accountSmsSender",
-                "accountId" to l.accountId, "sender" to l.sender) }
-            plans.forEach { p -> w.row("type" to "plan", "id" to p.id,
-                "title" to p.title, "note" to p.note, "dueMillis" to p.dueMillis, "done" to p.done) }
-            notes.forEach { n -> w.row("type" to "note", "id" to n.id,
-                "title" to n.title, "body" to n.body, "createdMillis" to n.createdMillis, "updatedMillis" to n.updatedMillis) }
-        }
-        data.budgets.forEach { b -> w.row("type" to "budget", "yearMonth" to b.yearMonth,
-            "category" to b.category, "limitAmount" to b.limitAmount) }
+        writeLegacyV3Rows(w, data)
         val text = w.finish()
         if (text.toByteArray(Charsets.UTF_8).size > MAX_IMPORT_BYTES)
             return CompleteV3Result.Rejected(BackupImportIssue.TOO_LARGE)
@@ -195,4 +153,51 @@ internal fun encodeCompleteBackupV3(data: CompleteBackupV3): CompleteV3Result<St
     } catch (e: InvalidBackup) {
         CompleteV3Result.Rejected(e.issue, e.row)
     }
+}
+
+/** Canonical legacy row order shared with the isolated V4 codec; V3 bytes unchanged. */
+internal fun writeLegacyV3Rows(w: CompleteV3Writer, data: CompleteBackupV3) {
+    with(data.primary) {
+        transactions.forEach { t -> w.row("type" to "transaction", "id" to t.id,
+            "title" to t.title, "amount" to t.amount, "income" to t.income, "category" to t.category,
+            "dateMillis" to t.dateMillis, "accountId" to t.accountId, "note" to t.note, "store" to t.store) }
+        accounts.forEach { a -> w.row("type" to "account", "id" to a.id,
+            "name" to a.name, "bankName" to a.bankName) }
+        categories.forEach { c -> w.row("type" to "category", "name" to c.name,
+            "isIncome" to c.isIncome, "isInvestment" to c.isInvestment, "parentId" to c.parentId,
+            "iconKey" to c.iconKey, "colorArgb" to c.colorArgb) }
+        recurring.forEach { r -> w.row("type" to "recurring", "id" to r.id,
+            "title" to r.title, "amount" to r.amount, "income" to r.income, "category" to r.category,
+            "accountId" to r.accountId, "dayOfMonth" to r.dayOfMonth, "startYearMonth" to r.startYearMonth,
+            "lastAppliedYearMonth" to r.lastAppliedYearMonth, "active" to r.active) }
+        goals.forEach { g -> w.row("type" to "goal", "id" to g.id,
+            "name" to g.name, "target" to g.target, "accountId" to g.accountId, "savedAmount" to g.savedAmount,
+            "dueMillis" to g.dueMillis, "priority" to g.priority, "category" to g.category, "note" to g.note) }
+        installments.forEach { i -> w.row("type" to "installment", "id" to i.id,
+            "title" to i.title, "totalAmount" to i.totalAmount, "monthCount" to i.monthCount,
+            "paidCount" to i.paidCount, "bankName" to i.bankName, "installmentAmount" to i.installmentAmount,
+            "startMillis" to i.startMillis, "accountId" to i.accountId) }
+        debts.forEach { d -> w.row("type" to "debt", "id" to d.id,
+            "personName" to d.personName, "amount" to d.amount, "isReceivable" to d.isReceivable,
+            "settled" to d.settled, "accountId" to d.accountId, "dueMillis" to d.dueMillis) }
+        tasks.forEach { t -> w.row("type" to "task", "id" to t.id,
+            "title" to t.title, "dueMillis" to t.dueMillis, "done" to t.done) }
+        events.forEach { e -> w.row("type" to "event", "id" to e.id,
+            "title" to e.title, "dateMillis" to e.dateMillis, "note" to e.note) }
+        assets.forEach { a -> w.row("type" to "asset", "id" to a.id,
+            "name" to a.name, "assetType" to a.type, "unit" to a.unit, "quantity" to a.quantity,
+            "buyPrice" to a.buyPrice, "currentPrice" to a.currentPrice, "accountId" to a.accountId, "note" to a.note) }
+        smsPatterns.forEach { p -> w.row("type" to "smsPattern", "id" to p.id,
+            "sender" to p.sender, "keywords" to p.keywords, "isFinancial" to p.isFinancial, "isIncome" to p.isIncome) }
+        chequeReminders.forEach { c -> w.row("type" to "chequeReminder", "id" to c.id,
+            "title" to c.title, "amount" to c.amount, "dueMillis" to c.dueMillis, "settled" to c.settled, "note" to c.note) }
+        accountSmsSenders.forEach { l -> w.row("type" to "accountSmsSender",
+            "accountId" to l.accountId, "sender" to l.sender) }
+        plans.forEach { p -> w.row("type" to "plan", "id" to p.id,
+            "title" to p.title, "note" to p.note, "dueMillis" to p.dueMillis, "done" to p.done) }
+        notes.forEach { n -> w.row("type" to "note", "id" to n.id,
+            "title" to n.title, "body" to n.body, "createdMillis" to n.createdMillis, "updatedMillis" to n.updatedMillis) }
+    }
+    data.budgets.forEach { b -> w.row("type" to "budget", "yearMonth" to b.yearMonth,
+        "category" to b.category, "limitAmount" to b.limitAmount) }
 }
