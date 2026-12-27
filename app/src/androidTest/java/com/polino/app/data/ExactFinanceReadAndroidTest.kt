@@ -199,19 +199,64 @@ class ExactFinanceReadAndroidTest {
         }
         fun saveFixture() {
             waitPicker()
+            fun currentRoot():Boolean = pickers.any { pkg ->
+                // Actual API35 breadcrumb and API26 toolbar title; never
+                // confuse the root drawer row with a breadcrumb under it.
+                device.findObject(By.res(pkg,"breadcrumb_text").text("Polino Export Fixtures"))?.let{!it.visibleBounds.isEmpty}==true ||
+                    device.findObject(By.res(pkg,"toolbar"))?.children?.any{
+                        it.text=="Polino Export Fixtures" && !it.visibleBounds.isEmpty
+                    }==true
+            }
+            fun keyboardVisible():Boolean =
+                device.findObject(By.pkg("com.google.android.inputmethod.latin"))?.let{!it.visibleBounds.isEmpty}==true
+            fun hideActualKeyboard() {
+                // API26 R03 actual IME covered the entire container_save.
+                // Back is used only while that real IME is visibly foreground;
+                // require the real picker remains open before proceeding.
+                if(keyboardVisible()) {
+                    device.pressBack()
+                    val end=System.currentTimeMillis()+8000L
+                    while(keyboardVisible() && System.currentTimeMillis()<end)Thread.sleep(150)
+                    if(keyboardVisible() || device.currentPackageName !in pickers)
+                        fail(diagnostics("Actual keyboard did not dismiss within picker"))
+                }
+            }
             fun rootMenu():UiObject2?=device.findObject(By.desc("Show roots"))
                 ?:device.findObject(By.desc("Open navigation drawer"))
                 ?:pickers.firstNotNullOfOrNull{pkg->device.findObject(By.res(pkg,"toolbar"))?.children?.firstOrNull{
                     it.contentDescription in setOf("Show roots","Open navigation drawer")}}
-            if(!clickFresh(::rootMenu,10000)) fail(diagnostics("Actual create root drawer"))
-            if(!clickFresh({device.findObject(By.text("Polino Export Fixtures"))},15000)) fail(diagnostics("Actual isolated write root"))
-            // Require root title in actual toolbar before saving.
-            val until=System.currentTimeMillis()+12000L
-            while(device.findObject(By.text("Polino Export Fixtures"))==null && System.currentTimeMillis()<until)Thread.sleep(150)
-            if(device.findObject(By.text("Polino Export Fixtures"))==null) fail(diagnostics("Actual export root selection"))
-            fun save():UiObject2?=device.findObject(By.text("Save"))
-                ?:device.findObject(By.text("SAVE"))
-                ?:pickers.firstNotNullOfOrNull{pkg->device.findObject(By.res(pkg,"action_menu_save")) ?: device.findObject(By.res(pkg,"button_save"))}
+            fun rootRow():UiObject2? {
+                val label=device.findObject(By.res("android:id/title").text("Polino Export Fixtures")) ?: return null
+                var node:UiObject2?=label
+                repeat(4) {
+                    if(node?.isClickable==true && node?.visibleBounds?.isEmpty==false)return node
+                    node=node?.parent
+                }
+                return label
+            }
+            hideActualKeyboard()
+            // DocumentsUI can already remember the private synthetic root on
+            // the next file export. Do not reopen drawer or select unrelated
+            // Downloads; only change root when its actual title differs.
+            if(!currentRoot()) {
+                repeat(2) {
+                    if(!currentRoot()) {
+                        if(!clickFresh(::rootMenu,10000)) fail(diagnostics("Actual create root drawer"))
+                        if(!clickFresh(::rootRow,15000)) fail(diagnostics("Actual isolated write root row"))
+                        val until=System.currentTimeMillis()+10000L
+                        while(!currentRoot() && System.currentTimeMillis()<until)Thread.sleep(150)
+                    }
+                }
+            }
+            if(!currentRoot()) fail(diagnostics("Actual export root selection"))
+            hideActualKeyboard()
+            fun save():UiObject2? {
+                val button=device.findObject(By.res("android:id/button1").text("SAVE"))
+                    ?:device.findObject(By.text("Save"))
+                    ?:device.findObject(By.text("SAVE"))
+                    ?:pickers.firstNotNullOfOrNull{pkg->device.findObject(By.res(pkg,"action_menu_save")) ?: device.findObject(By.res(pkg,"button_save"))}
+                return button?.takeIf{it.isClickable && it.isEnabled && !it.visibleBounds.isEmpty}
+            }
             if(!clickFresh(::save,12000)) fail(diagnostics("Actual picker save action"))
             val end=System.currentTimeMillis()+15000L
             while(device.currentPackageName!=context.packageName && System.currentTimeMillis()<end)Thread.sleep(150)
