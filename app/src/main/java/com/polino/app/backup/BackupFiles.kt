@@ -1,9 +1,9 @@
 package com.polino.app.backup
 
 import android.content.Context
-import android.system.Os
-import android.system.ErrnoException
-import android.system.OsConstants
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
 import com.polino.app.data.*
 import java.io.FileOutputStream
 import java.io.File
@@ -66,9 +66,17 @@ fun writeBackupFile(context: Context, json: String, createdMillis: Long): File {
     return file
 }
 
-/** Publish only a verified complete V3 file. Hard link creates a name atomically
- * on the same private filesystem and fails if a name already exists. No overwrite.
- * The temporary filename never matches the listed-backup pattern. */
+private val manualV3PublishMonitor = Any()
+
+/**
+ * Publish only a verified complete V3 file. Android SELinux forbids hard
+ * links for untrusted apps. The same-directory atomic move is guarded by
+ * a process monitor and exclusive OS file lock in the app-private folder.
+ * Every V3 writer uses this one path; existing names are checked under
+ * the lock, and the separate V3 namespace cannot collide with V1/V2.
+ * Neither temporary file nor lock matches the listed-backup pattern.
+ * No fallback to a non-atomic operation.
+ */
 internal fun writeVerifiedManualV3(context: Context, data: CompleteBackupV3, createdMillis: Long): File {
     require(validateStandaloneV3(data).isEmpty()) { "invalid standalone backup" }
     val encoded = (encodeCompleteBackupV3(data) as? CompleteV3Result.Accepted<String>)?.value
@@ -82,16 +90,26 @@ internal fun writeVerifiedManualV3(context: Context, data: CompleteBackupV3, cre
         }
         val checked = temporary.inputStream().use(::readBackupImportText)
         require(checked == encoded && (inspectBackupDocument(checked) as? BackupDocument.V3)?.data == data)
-        for (i in 0L..999L) {
-            val file = File(directory, "polino-v3-backup-${Math.addExact(createdMillis, i)}.json")
-            try {
-                Os.link(temporary.absolutePath, file.absolutePath)
-                return file
-            } catch (e: ErrnoException) {
-                if (e.errno != OsConstants.EEXIST) throw e
+        synchronized(manualV3PublishMonitor) {
+            // The lock file is never removed: concurrent processes must lock the same inode.
+            FileOutputStream(File(directory, ".polino-v3-publish.lock"), true).channel.use { channel ->
+                val lock = channel.lock()
+                try {
+                    for (i in 0L..999L) {
+                        val file = File(directory, "polino-v3-backup-${Math.addExact(createdMillis, i)}.json")
+                        if (Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
+                        // ATOMIC_MOVE is deliberately the only publication method.
+                        // Existing target checks are safe against all app V3 writers
+                        // because the OS lock is held for the check and move.
+                        Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                        return file
+                    }
+                    error("no unique backup filename")
+                } finally {
+                    lock.release()
+                }
             }
         }
-        error("no unique backup filename")
     } finally {
         temporary.delete()
     }

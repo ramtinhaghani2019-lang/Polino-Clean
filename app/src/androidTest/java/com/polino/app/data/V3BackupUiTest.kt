@@ -17,6 +17,9 @@ import com.polino.app.backup.listBackupFiles
 import com.polino.app.backup.backupDir
 import java.io.File
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -146,9 +149,25 @@ class V3BackupUiTest {
             assertEquals(16, before.tableCounts().size)
             assertEquals(snapshotBefore, snapshot())
             // Same timestamp must never overwrite the existing artifact.
-            val collision = writeVerifiedManualV3(context, before, exported.createdMillis)
+            val originalBytes = file.readBytes()
+            val different = before.copy(primary = before.primary.copy(notes = before.primary.notes +
+                NoteEntity("fixture-collision-only", "collision", "different", 0L, 0L)))
+            val collision = writeVerifiedManualV3(context, different, exported.createdMillis)
             assertNotEquals(file.name, collision.name)
-            assertEquals(file.readText(), collision.readText())
+            assertArrayEquals(originalBytes, file.readBytes())
+            assertEquals(different, (inspectBackupDocument(collision.readText()) as BackupDocument.V3).data)
+            val another = before.copy(primary = before.primary.copy(notes = before.primary.notes +
+                NoteEntity("fixture-concurrent-only", "concurrent", "different", 0L, 0L)))
+            val (parallelA, parallelB) = coroutineScope {
+                val a = async(Dispatchers.IO) { writeVerifiedManualV3(context, different, exported.createdMillis) }
+                val b = async(Dispatchers.IO) { writeVerifiedManualV3(context, another, exported.createdMillis) }
+                a.await() to b.await()
+            }
+            assertEquals(4, setOf(file.name, collision.name, parallelA.name, parallelB.name).size)
+            assertArrayEquals(originalBytes, file.readBytes())
+            assertEquals(different, (inspectBackupDocument(collision.readText()) as BackupDocument.V3).data)
+            assertEquals(different, (inspectBackupDocument(parallelA.readText()) as BackupDocument.V3).data)
+            assertEquals(another, (inspectBackupDocument(parallelB.readText()) as BackupDocument.V3).data)
             assertTrue(backupDir(context).listFiles()!!.none { it.name.endsWith(".pending") })
 
             tap("بستن")
