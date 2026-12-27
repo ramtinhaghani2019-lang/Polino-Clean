@@ -3,6 +3,9 @@ package com.polino.app.data
 import android.content.Context
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.AnnotatedString
 import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.core.app.ActivityScenario
@@ -151,12 +154,29 @@ class ExactFinanceWriteAndroidTest {
         fun assertDisabled(label:String){locate(hasText(label),label).assertIsNotEnabled()}
         fun tapDesc(label:String){locate(hasContentDescription(label) and hasClickAction(),label).performClick();composeRule.waitForIdle()}
         fun input(label:String,value:String) {
-            val node=locate(hasContentDescription(label) and hasSetTextAction(),label)
-            node.performTextReplacement(value)
-            composeRule.waitForIdle()
+            val matcher=hasContentDescription(label) and hasSetTextAction()
+            // Actual editable accessibility action on the displayed field.
+            // API26 R01 RequestFocus triggered an IME viewport recycle before
+            // SetText. Do not write to model state or bypass onValueChange.
+            repeat(3) { attempt ->
+                try {
+                    locate(matcher,label).performSemanticsAction(SemanticsActions.SetText) { action ->
+                        assertTrue("Actual field rejected SetText: $label",action(AnnotatedString(value)))
+                    }
+                    composeRule.waitForIdle()
+                    locate(matcher,label).assert(SemanticsMatcher.expectValue(
+                        SemanticsProperties.EditableText,AnnotatedString(value)))
+                    return
+                } catch (e: AssertionError) {
+                    if (attempt==2 || e.message?.contains("no longer in the tree",ignoreCase=true)!=true)
+                        throw e
+                    // Reacquire only on the observed stale-layout exception.
+                }
+            }
         }
         fun rawVisible(label:String,value:String) {
-            locate(hasContentDescription(label) and hasSetTextAction(),label).assertTextContains(value)
+            locate(hasContentDescription(label) and hasSetTextAction(),label).assert(
+                SemanticsMatcher.expectValue(SemanticsProperties.EditableText,AnnotatedString(value)))
         }
         suspend fun awaitState(label:String,check:suspend ()->Boolean) {
             repeat(80){if(check())return;delay(250)}
@@ -200,7 +220,20 @@ class ExactFinanceWriteAndroidTest {
             assertEquals(2,installment.monthCount)
             assertEquals(accountId,installment.accountId)
             assertEquals(listOf(sentinel),repository.getAll()) // no historical ledger
-            tap("بازگشت");requireText("مدیریت مالی")
+            // The real installment section is a ModalBottomSheet on the
+            // API35 fixture. It has a Close sheet action, not the debt
+            // route's "بازگشت" text. Use only its actual displayed semantics
+            // and wait for dismissal before touching the Management route.
+            val closeSheet = hasContentDescription("Close sheet") and hasClickAction()
+            val actualBack = hasText("بازگشت") and hasClickAction()
+            if (composeRule.onAllNodes(closeSheet).fetchSemanticsNodes().isNotEmpty()) {
+                locate(closeSheet,"Close installment sheet").performClick()
+                composeRule.waitUntil(15000) { composeRule.onAllNodes(closeSheet).fetchSemanticsNodes().isEmpty() }
+            } else {
+                locate(actualBack,"Actual installment back").performClick()
+                composeRule.waitUntil(15000) { composeRule.onAllNodes(actualBack).fetchSemanticsNodes().isEmpty() }
+            }
+            requireText("مدیریت مالی")
             tap("محاسبه دنگی");requireText("جمع کل هزینه‌ها")
             assertDisabled("ثبت سهم من به‌عنوان هزینه")
             tap("+ افزودن شخص")
