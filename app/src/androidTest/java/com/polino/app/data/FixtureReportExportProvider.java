@@ -1,6 +1,7 @@
 package com.polino.app.data;
 
 import android.database.Cursor;
+import android.util.Log;
 import android.database.MatrixCursor;
 import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
@@ -68,6 +69,7 @@ public final class FixtureReportExportProvider extends DocumentsProvider {
         for(int i=0;i<MIME.length;i++) if(MIME[i].equals(mime) && (NAMES[i].equals(name) || NAMES[i].substring(0,NAMES[i].lastIndexOf('.')).equals(name))) {
             try {
                 if(!file(IDS[i]).createNewFile()) throw new FileNotFoundException("Already exists");
+                Log.d("PolinoExportFixture","created synthetic " + IDS[i]);
                 return IDS[i];
             } catch(IOException e) { throw new FileNotFoundException("Synthetic create unavailable"); }
         }
@@ -78,6 +80,7 @@ public final class FixtureReportExportProvider extends DocumentsProvider {
         if(!mode.equals("w") && !mode.equals("wt") && !mode.equals("r")) throw new FileNotFoundException("Unsupported synthetic mode");
         int flags=mode.equals("r") ? ParcelFileDescriptor.MODE_READ_ONLY :
             ParcelFileDescriptor.MODE_WRITE_ONLY | ParcelFileDescriptor.MODE_TRUNCATE;
+        Log.d("PolinoExportFixture","opened synthetic " + id + " mode=" + mode);
         return ParcelFileDescriptor.open(f,flags);
     }
 }

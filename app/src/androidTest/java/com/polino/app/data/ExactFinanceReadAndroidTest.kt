@@ -6,6 +6,11 @@ import android.graphics.pdf.PdfRenderer
 import android.provider.DocumentsContract
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.room.Room
+import androidx.room.withTransaction
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import java.util.UUID
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -17,6 +22,7 @@ import androidx.test.uiautomator.UiObject2
 import com.polino.app.BuildConfig
 import com.polino.app.MainActivity
 import com.polino.app.dashboard.*
+import com.polino.app.sms.readProvenanceInTransaction
 import java.math.BigInteger
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -51,28 +57,51 @@ class ExactFinanceReadAndroidTest {
     )
     @Test fun physicalExactAggregateSnapshotsPreserveAllStoredRows() = runBlocking {
         val context=ctx()
-        val repo=TransactionRepository(context); val bud=BudgetRepository(context)
-        assertTrue(repo.getAll().isEmpty())
-        repo.getAccounts();repo.getCategories()
-        val ym="1405-08";val day=JalaliDate.jalaliToMillis(1405,8,12)
-        val rows=fixture(day);rows.forEach{repo.upsert(it)}
-        listOf(DebtEntity("d1","same",max,true),DebtEntity("d2","same",max,true),
-            DebtEntity("p1","other",max,false),DebtEntity("p2","other",max,false)).forEach{repo.addDebt(it)}
-        listOf(ChequeReminderEntity("c1","a",max,day),ChequeReminderEntity("c2","b",max,day)).forEach{repo.addCheque(it)}
-        listOf(GoalEntity("g1","a",max,"main",savedAmount=max),GoalEntity("g2","b",max,"main",savedAmount=max-1)).forEach{repo.addGoal(it)}
-        bud.setBudget(ym,"سایر",max)
-        val before=repo.captureManualBackupV4(bud)
-        val fresh=TransactionRepository(context)
-        assertEquals(rows.toSet(),fresh.getAll().toSet())
-        assertEquals(MonthTotals(dbl,cost),monthTotals(fresh.getAll()))
-        assertEquals((-11L).exact(),accountBalance(fresh.getAll(),"main"))
-        assertEquals(dbl to dbl,unsettledTotals(fresh.getDebts()))
-        assertEquals(dbl,openChequeRemindersTotal(fresh.getCheques()))
-        assertFalse(isGoalCompleted(fresh.getGoals().first{it.id=="g2"}))
-        assertEquals(99,exactMoneyPercent(fresh.getGoals().sumExact{it.savedAmount},fresh.getGoals().sumExact{it.target}))
-        assertEquals(cost,overspentCategories(fresh.getAll(),bud.getBudgets(ym)).single().spent)
-        assertEquals(DayTotal(12,dbl,cost),dailyTotals(fresh.getAll(),ym)[11])
-        assertEquals(before,fresh.captureManualBackupV4(bud))
+        // The real UI test uses the app's normal database. JUnit may execute it
+        // first; isolate physical fixtures in two unique disposable DB files.
+        val primaryName="stage135b_primary_"+UUID.randomUUID()
+        val budgetName="stage135b_budget_"+UUID.randomUUID()
+        val db=Room.databaseBuilder(context,PolinoDatabase::class.java,primaryName).build()
+        val fresh=Room.databaseBuilder(context,PolinoDatabase::class.java,primaryName).build()
+        val bud=Room.databaseBuilder(context,BudgetDatabase::class.java,budgetName).build()
+        try {
+            assertTrue(db.transactionDao().getAll().isEmpty())
+            assertTrue(bud.budgetDao().getAll().isEmpty())
+            val ym="1405-08";val day=JalaliDate.jalaliToMillis(1405,8,12)
+            val rows=fixture(day)
+            db.withTransaction {
+                db.accountDao().upsert(AccountEntity("main","Fixture account"))
+                db.categoryDao().upsert(CategoryEntity("حقوق",true))
+                db.categoryDao().upsert(CategoryEntity("سایر",false))
+                rows.forEach{db.transactionDao().insertPayment(it.toEntity())}
+                listOf(DebtEntity("d1","same",max,true),DebtEntity("d2","same",max,true),
+                    DebtEntity("p1","other",max,false),DebtEntity("p2","other",max,false)).forEach{db.debtDao().upsert(it)}
+                listOf(ChequeReminderEntity("c1","a",max,day),ChequeReminderEntity("c2","b",max,day)).forEach{db.chequeReminderDao().upsert(it)}
+                listOf(GoalEntity("g1","a",max,"main",savedAmount=max),GoalEntity("g2","b",max,"main",savedAmount=max-1)).forEach{db.goalDao().upsert(it)}
+            }
+            bud.budgetDao().upsert(BudgetEntity(ym,"سایر",max))
+            suspend fun snapshot(source:PolinoDatabase)=source.withTransaction {
+                CompleteBackupV4(CompleteBackupV3(readPrimaryRowsInTransactionV3(source),snapshotBudgetsV3(bud)),
+                    readProvenanceInTransaction(source))
+            }
+            val before=snapshot(db)
+            val actual=fresh.transactionDao().getAll().map{it.toDomain()}
+            val goals=fresh.goalDao().getAll()
+            assertEquals(rows.toSet(),actual.toSet())
+            assertEquals(MonthTotals(dbl,cost),monthTotals(actual))
+            assertEquals((-11L).exact(),accountBalance(actual,"main"))
+            assertEquals(dbl to dbl,unsettledTotals(fresh.debtDao().getAll()))
+            assertEquals(dbl,openChequeRemindersTotal(fresh.chequeReminderDao().getAll()))
+            assertFalse(isGoalCompleted(goals.first{it.id=="g2"}))
+            assertEquals(99,exactMoneyPercent(goals.sumExact{it.savedAmount},goals.sumExact{it.target}))
+            assertEquals(cost,overspentCategories(actual,bud.budgetDao().getForMonth(ym)).single().spent)
+            assertEquals(DayTotal(12,dbl,cost),dailyTotals(actual,ym)[11])
+            assertEquals(before,snapshot(fresh))
+        } finally {
+            db.close();fresh.close();bud.close()
+            assertTrue(primaryName.startsWith("stage135b_primary_") && budgetName.startsWith("stage135b_budget_"))
+            context.deleteDatabase(primaryName);context.deleteDatabase(budgetName)
+        }
     }
 
     private fun entries(bytes:ByteArray): Map<String,ByteArray> = buildMap {
@@ -103,7 +132,7 @@ class ExactFinanceReadAndroidTest {
                 val roots=composeRule.onAllNodes(isRoot(),useUnmergedTree=true)
                 (0 until roots.fetchSemanticsNodes().size).joinToString("\n"){roots[it].printToString(20)}
             }.getOrDefault("Compose roots unavailable")
-            return "$label package=${device.currentPackageName}\n${dump.toString("UTF-8").take(26000)}\n$tree"
+            return "$label package=${device.currentPackageName}\n${dump.toString("UTF-8").take(26000)}\n$tree\n" + runCatching { device.executeShellCommand("logcat -d -s PolinoExportFixture:D DocumentsUI:E").takeLast(12000) }.getOrDefault("")
         }
         fun locate(matcher:SemanticsMatcher,label:String):SemanticsNodeInteraction {
             try {
@@ -114,19 +143,47 @@ class ExactFinanceReadAndroidTest {
                         if(e.message?.contains("No compose hierarchies found")==true) false else throw e
                     }
                 }
-                composeRule.waitForIdle()
-                if(composeRule.onAllNodes(matcher).fetchSemanticsNodes().isEmpty()) {
-                    val n=composeRule.onAllNodes(hasScrollAction()).fetchSemanticsNodes().size
-                    for(i in n-1 downTo 0) {
-                        try{composeRule.onAllNodes(hasScrollAction())[i].performScrollToNode(matcher)}
+                val vertical=hasScrollAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+                fun shown():SemanticsNodeInteraction? {
+                    val nodes=composeRule.onAllNodes(matcher)
+                    val matches=nodes.fetchSemanticsNodes()
+                    for(i in matches.indices) if(nodes[i].isDisplayed()) return nodes[i]
+                    return null
+                }
+                // Lazy layouts can precompose a matching node that lies outside
+                // the viewport. A semantics match alone is not visibility.
+                repeat(6) { attempt ->
+                    composeRule.waitForIdle()
+                    shown()?.let{return it.assertIsDisplayed()}
+                    val count=composeRule.onAllNodes(vertical).fetchSemanticsNodes().size
+                    for(index in count-1 downTo 0) {
+                        try {
+                            composeRule.onAllNodes(vertical)[index].performScrollToNode(matcher)
+                            composeRule.waitForIdle()
+                            shown()?.let{return it.assertIsDisplayed()}
+                        } catch(_:AssertionError){}catch(_:IllegalStateException){}
+                    }
+                    if(composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()) {
+                        try{composeRule.onNode(matcher).performScrollTo()}
                         catch(_:AssertionError){}catch(_:IllegalStateException){}
-                        if(composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty())break
+                        composeRule.waitForIdle()
+                        shown()?.let{return it.assertIsDisplayed()}
+                    }
+                    // If the actual matching child was still clipped, move the
+                    // genuine scrollable viewport with its actual vertical
+                    // ScrollBy action; reacquire after layout. Both directions
+                    // are bounded, never tap a clipped/zero-sized node.
+                    val delta=listOf(180f,-360f,540f,-720f,900f,-1080f)[attempt]
+                    val scrolls=composeRule.onAllNodes(vertical)
+                    for(index in scrolls.fetchSemanticsNodes().indices.reversed()) {
+                        try {scrolls[index].performSemanticsAction(SemanticsActions.ScrollBy){move->move(0f,delta)}}
+                        catch(_:AssertionError){}catch(_:IllegalStateException){}
+                        composeRule.waitForIdle()
+                        shown()?.let{return it.assertIsDisplayed()}
                     }
                 }
-                composeRule.waitUntil(15000){composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()}
-                val node=composeRule.onNode(matcher).assertExists()
-                try{node.performScrollTo()}catch(_:AssertionError){}catch(_:IllegalStateException){}
-                return node.assertIsDisplayed()
+                composeRule.waitUntil(15000){shown()!=null}
+                return shown()!!.assertIsDisplayed()
             } catch(e:Throwable){throw AssertionError(diagnostics(label),e)}
         }
         fun requireText(label:String,substring:Boolean=false) {locate(hasText(label,substring=substring),label)}
