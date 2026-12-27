@@ -10,6 +10,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import androidx.test.uiautomator.StaleObjectException
+import androidx.test.uiautomator.UiObject2
+import java.io.ByteArrayOutputStream
 import com.polino.app.BuildConfig
 import com.polino.app.MainActivity
 import com.polino.app.backup.writeBackupFile
@@ -93,25 +96,55 @@ class BackupSafV4UiTest {
         }
 
 
+
+        fun pickerDiagnostics(): String {
+            val xml = ByteArrayOutputStream()
+            runCatching { device.dumpWindowHierarchy(xml) }
+            val providerLog = runCatching {
+                device.executeShellCommand("logcat -d -s PolinoFixtureProvider:D DocumentsUI:E")
+            }.getOrDefault("")
+            return "package=${device.currentPackageName}\n${xml.toString("UTF-8").take(26000)}\n${providerLog.takeLast(12000)}"
+        }
+        // DocumentsUI asynchronously refreshes root/row nodes. Always
+        // reacquire the specific real UI node immediately before clicking.
+        fun clickFresh(find: () -> UiObject2?, timeoutMs: Long): Boolean {
+            val until = System.currentTimeMillis() + timeoutMs
+            do {
+                try {
+                    val node = find()
+                    if (node != null) {
+                        node.click()
+                        return true
+                    }
+                } catch (_: StaleObjectException) {
+                    // Lifecycle redraw: reacquire; never substitute a fake launch result.
+                }
+                Thread.sleep(150)
+            } while (System.currentTimeMillis() < until)
+            return false
+        }
         fun selectFixture(name: String) {
             tap("انتخاب فایل پشتیبان از حافظه (Import)")
-            // Actual system DocumentsUI. A prior pick can reopen this root.
-            var file = device.wait(Until.findObject(By.text(name)), 2500)
-            if (file == null) {
-                val menu = device.findObject(By.desc("Show roots"))
-                    ?: device.findObject(By.desc("Open navigation drawer"))
-                    ?: device.findObject(By.res("com.google.android.documentsui", "toolbar")).let {
-                        it?.children?.firstOrNull()
+            val prefix = name.substringBefore(".json")
+            fun row(): UiObject2? = device.findObject(By.text(name))
+                ?: device.findObject(By.textContains(prefix))
+                ?: device.findObject(By.descContains(prefix))
+            fun rootMenu(): UiObject2? = device.findObject(By.desc("Show roots"))
+                ?: device.findObject(By.desc("Open navigation drawer"))
+                ?: listOf("com.android.documentsui", "com.google.android.documentsui").firstNotNullOfOrNull { pkg ->
+                    device.findObject(By.res(pkg, "toolbar"))?.children?.firstOrNull {
+                        it.contentDescription in setOf("Show roots", "Open navigation drawer")
                     }
-                assertNotNull("DocumentsUI root drawer missing", menu)
-                menu!!.click()
-                val root = device.wait(Until.findObject(By.text("Polino Test Fixtures")), 10000)
-                assertNotNull("Test APK document provider root missing", root)
-                root!!.click()
-                file = device.wait(Until.findObject(By.text(name)), 10000)
+                }
+            repeat(2) {
+                if (clickFresh(::row, 2000)) return
+                if (!clickFresh(::rootMenu, 8000)) fail("Actual picker root drawer not opened\n" + pickerDiagnostics())
+                if (!clickFresh({ device.findObject(By.text("Polino Test Fixtures")) }, 12000))
+                    fail("Test APK document provider root missing\n" + pickerDiagnostics())
+                // Wait for root navigation + provider child query, not fixed sleeps.
+                if (clickFresh(::row, 12000)) return
             }
-            assertNotNull("Synthetic document not visible in actual picker: $name", file)
-            file!!.click()
+            fail("Synthetic document not visible in actual picker: $name\n" + pickerDiagnostics())
         }
 
         ActivityScenario.launch(MainActivity::class.java).use {
@@ -128,10 +161,10 @@ class BackupSafV4UiTest {
             tap("پشتیبان‌گیری و دارایی")
             requireText("پشتیبان‌گیری و بازیابی")
             val before = repository.captureManualBackupV4(budgets)
-            selectFixture("polino-malformed-v4.json")
+            selectFixture("p132b-bad.json")
             requireText("ساختار فایل یا پایان آن معتبر نیست", substring = true)
             assertEquals(before, repository.captureManualBackupV4(budgets))
-            selectFixture("polino-valid-v4.json")
+            selectFixture("p132b-good.json")
             requireText("بررسی داده‌های اصلی نسخهٔ ۴")
             assertEquals(before, repository.captureManualBackupV4(budgets))
             tap("تأیید ورود داده‌های اصلی")
