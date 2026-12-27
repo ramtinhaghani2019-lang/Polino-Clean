@@ -25,6 +25,9 @@ internal interface InstallmentDao {
     @Query("SELECT * FROM installments ORDER BY title")
     suspend fun getAll(): List<InstallmentEntity>
 
+    @Query("SELECT * FROM installments WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): InstallmentEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: InstallmentEntity)
 

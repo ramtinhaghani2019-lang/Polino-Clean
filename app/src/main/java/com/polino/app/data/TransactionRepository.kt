@@ -2,7 +2,10 @@ package com.polino.app.data
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.withTransaction
 import java.util.UUID
+
+internal enum class PaymentResult { APPLIED, STALE, MISSING, INVALID }
 
 internal class TransactionRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -343,45 +346,57 @@ internal class TransactionRepository(context: Context) {
     suspend fun deletePattern(id: String) = smsPatternDao.deleteById(id)
 
     /**
-     * تسویه طلب یا بدهی: رکورد تسویه‌شده می‌شود و یک تراکنش واقعی ثبت
-     * می‌شود — درآمد برای طلب، هزینه برای بدهی.
+     * The caller's snapshot is the expected state, never the source of the ledger.
+     * Re-read inside Room's write transaction; both writes commit or both roll back.
      */
-    suspend fun settleDebt(item: DebtEntity) {
-        if (item.settled) return
-        debtDao.upsert(item.copy(settled = true))
-        dao.upsert(
+    suspend fun settleDebt(item: DebtEntity): PaymentResult = database.withTransaction {
+        val current = debtDao.getById(item.id) ?: return@withTransaction PaymentResult.MISSING
+        if (current != item || current.settled) return@withTransaction PaymentResult.STALE
+        if (current.amount <= 0L) return@withTransaction PaymentResult.INVALID
+
+        debtDao.upsert(current.copy(settled = true))
+        dao.insertPayment(
             TransactionEntity(
                 id = UUID.randomUUID().toString(),
-                title = "تسویه: ${item.personName}",
-                amount = item.amount,
-                income = item.isReceivable,
+                title = "تسویه: ${current.personName}",
+                amount = current.amount,
+                income = current.isReceivable,
                 category = "سایر",
                 dateMillis = System.currentTimeMillis(),
-                accountId = item.accountId,
+                accountId = current.accountId,
                 note = ""
             )
         )
+        PaymentResult.APPLIED
     }
 
     /**
-     * پرداخت یک قسط: شمارنده پرداخت یکی زیاد می‌شود و یک تراکنش هزینه
-     * به مبلغ ذخیره‌شده همان قسط در حساب قسط ثبت می‌شود.
+     * A stale tap cannot pay the same installment twice. A fresh snapshot
+     * from the committed state can pay the next installment in sequence.
      */
-    suspend fun payInstallment(item: InstallmentEntity) {
-        if (item.paidCount >= item.monthCount) return
-        installmentDao.upsert(item.copy(paidCount = item.paidCount + 1))
-        dao.upsert(
+    suspend fun payInstallment(item: InstallmentEntity): PaymentResult = database.withTransaction {
+        val current = installmentDao.getById(item.id) ?: return@withTransaction PaymentResult.MISSING
+        if (current != item || current.paidCount >= current.monthCount) {
+            return@withTransaction PaymentResult.STALE
+        }
+        if (current.paidCount < 0 || current.monthCount <= 0 || current.installmentAmount <= 0L) {
+            return@withTransaction PaymentResult.INVALID
+        }
+
+        installmentDao.upsert(current.copy(paidCount = current.paidCount + 1))
+        dao.insertPayment(
             TransactionEntity(
                 id = UUID.randomUUID().toString(),
-                title = "قسط: ${item.title}",
-                amount = item.installmentAmount,
+                title = "قسط: ${current.title}",
+                amount = current.installmentAmount,
                 income = false,
                 category = "سایر",
                 dateMillis = System.currentTimeMillis(),
-                accountId = item.accountId,
+                accountId = current.accountId,
                 note = ""
             )
         )
+        PaymentResult.APPLIED
     }
 
     /**

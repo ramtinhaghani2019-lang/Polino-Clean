@@ -14,6 +14,10 @@ internal interface TransactionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: TransactionEntity)
 
+    // A payment may never overwrite a ledger row; any conflict rolls back the transaction.
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertPayment(item: TransactionEntity)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(items: List<TransactionEntity>)
 

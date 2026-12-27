@@ -56,6 +56,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.polino.app.data.DebtEntity
 import com.polino.app.data.TransactionRepository
+import com.polino.app.data.PaymentResult
+import android.widget.Toast
+import kotlinx.coroutines.CancellationException
 import com.polino.app.data.isDebtOverdue
 import com.polino.app.data.unsettledTotals
 import java.util.UUID
@@ -118,6 +121,7 @@ internal fun DebtsScreen(
     val context = LocalContext.current
     val repository = remember { TransactionRepository(context) }
     var debts by remember { mutableStateOf<List<DebtEntity>>(emptyList()) }
+    var pendingSettlements by remember { mutableStateOf(setOf<String>()) }
     var showReceivable by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
     var showSheet by remember { mutableStateOf(false) }
@@ -299,12 +303,36 @@ internal fun DebtsScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = {
-                                            scope.launch {
-                                                repository.settleDebt(debt)
-                                                debts = repository.getDebts()
+                                            if (debt.id !in pendingSettlements) {
+                                                pendingSettlements = pendingSettlements + debt.id
+                                                scope.launch {
+                                                    try {
+                                                        val result = repository.settleDebt(debt)
+                                                        val message = when (result) {
+                                                            PaymentResult.APPLIED -> "تسویه و تراکنش ثبت شد."
+                                                            PaymentResult.STALE -> "اطلاعات تغییر کرده؛ دوباره بررسی کنید."
+                                                            PaymentResult.MISSING -> "این بدهی یا طلب دیگر وجود ندارد."
+                                                            PaymentResult.INVALID -> "مبلغ معتبر نیست؛ تسویه ثبت نشد."
+                                                        }
+                                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                                        try {
+                                                            debts = repository.getDebts()
+                                                        } catch (e: CancellationException) {
+                                                            throw e
+                                                        } catch (_: Exception) {
+                                                            Toast.makeText(context, "تازه‌سازی انجام نشد؛ صفحه را دوباره باز کنید.", Toast.LENGTH_LONG).show()
+                                                        }
+                                                    } catch (e: CancellationException) {
+                                                        throw e
+                                                    } catch (_: Exception) {
+                                                        Toast.makeText(context, "تسویه ثبت نشد؛ دوباره بررسی کنید.", Toast.LENGTH_LONG).show()
+                                                    } finally {
+                                                        pendingSettlements = pendingSettlements - debt.id
+                                                    }
+                                                }
                                             }
                                         },
-                                        enabled = !debt.settled
+                                        enabled = !debt.settled && debt.id !in pendingSettlements
                                     ) {
                                         Text(if (debt.settled) "تسویه شد" else "تسویه")
                                     }
@@ -312,7 +340,8 @@ internal fun DebtsScreen(
                                         onClick = {
                                             editTarget = debt
                                             showSheet = true
-                                        }
+                                        },
+                                        enabled = debt.id !in pendingSettlements
                                     ) {
                                         Text("ویرایش")
                                     }
@@ -322,7 +351,8 @@ internal fun DebtsScreen(
                                                 repository.deleteDebt(debt.id)
                                                 debts = repository.getDebts()
                                             }
-                                        }
+                                        },
+                                        enabled = debt.id !in pendingSettlements
                                     ) {
                                         Text("حذف")
                                     }

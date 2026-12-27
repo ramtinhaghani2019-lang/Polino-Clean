@@ -28,6 +28,9 @@ internal interface DebtDao {
     @Query("SELECT * FROM debts ORDER BY personName")
     suspend fun getAll(): List<DebtEntity>
 
+    @Query("SELECT * FROM debts WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): DebtEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: DebtEntity)
 

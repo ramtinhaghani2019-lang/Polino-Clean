@@ -136,6 +136,9 @@ import com.polino.app.data.RecurringEntity
 import java.util.UUID
 import kotlinx.coroutines.launch
 import com.polino.app.data.TransactionRepository
+import com.polino.app.data.PaymentResult
+import android.widget.Toast
+import kotlinx.coroutines.CancellationException
 import com.polino.app.backup.BackupSheet
 import com.polino.app.security.SecuritySheet
 import androidx.compose.material.icons.filled.CreditCard
@@ -172,6 +175,7 @@ fun ManagementScreen(
     var goals by remember { mutableStateOf<List<GoalEntity>>(emptyList()) }
     var budgetCount by remember { mutableStateOf(0) }
     var installments by remember { mutableStateOf<List<InstallmentEntity>>(emptyList()) }
+    var pendingInstallmentPayments by remember { mutableStateOf(setOf<String>()) }
     var debts by remember { mutableStateOf<List<DebtEntity>>(emptyList()) }
     var tasks by remember { mutableStateOf<List<TaskEntity>>(emptyList()) }
     var cheques by remember { mutableStateOf<List<ChequeReminderEntity>>(emptyList()) }
@@ -856,12 +860,37 @@ fun ManagementScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = {
-                                        scope.launch {
-                                            repository.payInstallment(installment)
-                                            installments = repository.getInstallments()
+                                        if (installment.id !in pendingInstallmentPayments) {
+                                            pendingInstallmentPayments = pendingInstallmentPayments + installment.id
+                                            scope.launch {
+                                                try {
+                                                    val result = repository.payInstallment(installment)
+                                                    val message = when (result) {
+                                                        PaymentResult.APPLIED -> "قسط و تراکنش هزینه ثبت شد."
+                                                        PaymentResult.STALE -> "اطلاعات قسط تغییر کرده؛ دوباره بررسی کنید."
+                                                        PaymentResult.MISSING -> "این قسط دیگر وجود ندارد."
+                                                        PaymentResult.INVALID -> "مبلغ یا تعداد اقساط معتبر نیست؛ پرداخت ثبت نشد."
+                                                    }
+                                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                                    try {
+                                                        installments = repository.getInstallments()
+                                                        transactions = repository.getAll()
+                                                    } catch (e: CancellationException) {
+                                                        throw e
+                                                    } catch (_: Exception) {
+                                                        Toast.makeText(context, "تازه‌سازی انجام نشد؛ صفحه را دوباره باز کنید.", Toast.LENGTH_LONG).show()
+                                                    }
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (_: Exception) {
+                                                    Toast.makeText(context, "پرداخت قسط ثبت نشد؛ دوباره بررسی کنید.", Toast.LENGTH_LONG).show()
+                                                } finally {
+                                                    pendingInstallmentPayments = pendingInstallmentPayments - installment.id
+                                                }
+                                            }
                                         }
                                     },
-                                    enabled = installment.paidCount < installment.monthCount
+                                    enabled = installment.paidCount < installment.monthCount && installment.id !in pendingInstallmentPayments
                                 ) {
                                     Text(
                                         if (installment.paidCount >= installment.monthCount) {
@@ -877,7 +906,8 @@ fun ManagementScreen(
                                             repository.deleteInstallment(installment.id)
                                             installments = repository.getInstallments()
                                         }
-                                    }
+                                    },
+                                    enabled = installment.id !in pendingInstallmentPayments
                                 ) {
                                     Text("حذف")
                                 }
