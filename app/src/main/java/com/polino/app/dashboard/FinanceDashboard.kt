@@ -1,5 +1,11 @@
 package com.polino.app.dashboard
 
+import com.polino.app.data.exact
+import com.polino.app.data.sumExact
+import com.polino.app.data.boundedMoneyRatio
+import java.math.BigInteger
+import com.polino.app.data.sumSignedExact
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -135,7 +141,7 @@ private fun ymKey(yearMonth: String): Int {
 }
 
 /** عدد فارسی بدون «تومان» برای نمایش دوخطی مبالغ (عدد + «تومان» جدا). */
-private fun moneyNumber(value: Long): String = money(value).removeSuffix(" تومان")
+private fun moneyNumber(value: BigInteger): String = money(value).removeSuffix(" تومان")
 
 private fun faNum(value: Long): String =
     NumberFormat.getIntegerInstance(Locale("fa", "IR")).format(value)
@@ -282,8 +288,8 @@ fun FinanceDashboard(
     }
 
     // جمع همه حساب‌ها برای کارت قهرمان خانه (نه حساب انتخاب‌شده).
-    val income = transactions.filter { it.income }.sumOf { it.amount }
-    val expense = transactions.filterNot { it.income }.sumOf { it.amount }
+    val income = transactions.filter { it.income }.sumExact { it.amount }
+    val expense = transactions.filterNot { it.income }.sumExact { it.amount }
     // بودجه‌ها سراسریِ ماه جاری‌اند (مثل صفحه گزارش)؛ هشدار هم بر اساس
     // همه حساب‌ها محاسبه می‌شود تا با همان بودجه‌ها هم‌خوان باشد.
     val overspent = remember(transactions, budgets) {
@@ -311,7 +317,7 @@ fun FinanceDashboard(
             val key = ymKey(month)
             transactions
                 .filter { ymKey(JalaliDate.jalaliYearMonthOf(it.dateMillis)) <= key }
-                .sumOf { if (it.income) it.amount else -it.amount }
+                .sumSignedExact({ it.amount }, { it.income })
         }
     }
     // کارت‌های درآمد/هزینه ماه جاری بر اساس همه حساب‌ها (ردیف انتخاب حساب
@@ -636,12 +642,12 @@ fun FinanceDashboard(
                                     }
                                 }
                                 Text(
-                                    "درآمد: ${money(totals?.income ?: 0L)}",
+                                    "درآمد: ${money(totals?.income ?: BigInteger.ZERO)}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = PergarIncome
                                 )
                                 Text(
-                                    "هزینه: ${money(totals?.expense ?: 0L)}",
+                                    "هزینه: ${money(totals?.expense ?: BigInteger.ZERO)}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = PergarExpense
                                 )
@@ -1173,10 +1179,10 @@ fun TransactionsScreen(onBack: () -> Unit) {
     }
 }
 
-private fun compactAxisLabel(value: Long): String = when {
-    value >= 1_000_000L -> faNum(value / 1_000_000L) + "م"
-    value >= 1_000L -> faNum(value / 1_000L) + "هزار"
-    else -> faNum(value)
+private fun compactAxisLabel(value: BigInteger): String = when {
+    value >= 1_000_000L.exact() -> "≈" + moneyNumber(value / 1_000_000L.exact()) + "م"
+    value >= 1_000L.exact() -> "≈" + moneyNumber(value / 1_000L.exact()) + "هزار"
+    else -> moneyNumber(value)
 }
 
 @Composable
@@ -1189,7 +1195,7 @@ private fun CashFlowDayChart(
         Text("داده‌ای برای این ماه نیست.", style = MaterialTheme.typography.bodyMedium, color = HeroMuted)
         return
     }
-    val maxValue = maxOf(days.maxOf { it.income }, days.maxOf { it.expense }, 1L)
+    val maxValue = maxOf(days.maxOf { it.income }, days.maxOf { it.expense }, BigInteger.ONE)
     val textMeasurer = rememberTextMeasurer()
     Row {
         Column(
@@ -1197,7 +1203,7 @@ private fun CashFlowDayChart(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Text(compactAxisLabel(maxValue), style = MaterialTheme.typography.bodySmall, color = HeroMuted)
-            Text(compactAxisLabel(maxValue / 2), style = MaterialTheme.typography.bodySmall, color = HeroMuted)
+            Text(compactAxisLabel(maxValue / 2L.exact()), style = MaterialTheme.typography.bodySmall, color = HeroMuted)
             Text("۰", style = MaterialTheme.typography.bodySmall, color = HeroMuted)
         }
         Spacer(Modifier.width(8.dp))
@@ -1220,8 +1226,8 @@ private fun CashFlowDayChart(
                 val xFor: (Int) -> Float = { day ->
                     if (days.size > 1) (day - 1).toFloat() / (days.size - 1) * size.width else size.width / 2f
                 }
-                val yFor: (Long) -> Float = { value ->
-                    plotHeight - (value.toFloat() / maxValue.toFloat()) * (plotHeight - 16f) - 8f
+                val yFor: (BigInteger) -> Float = { value ->
+                    plotHeight - boundedMoneyRatio(value,maxValue) * (plotHeight - 16f) - 8f
                 }
                 val incomePoints = days.map { Offset(xFor(it.day), yFor(it.income)) }
                 val expensePoints = days.map { Offset(xFor(it.day), yFor(it.expense)) }
@@ -1266,7 +1272,7 @@ private fun CashFlowDayChart(
 @Composable
 private fun BalanceChart(
     months: List<String>,
-    balances: List<Long>,
+    balances: List<BigInteger>,
     lineColor: Color = HeroChart,
     labelColor: Color = HeroMuted,
     chartHeight: Dp = 110.dp,
@@ -1280,14 +1286,14 @@ private fun BalanceChart(
                 .fillMaxWidth()
                 .height(chartHeight)
         ) {
-            val min = balances.minOrNull() ?: 0L
-            val max = balances.maxOrNull() ?: 0L
-            val span = (max - min).takeIf { it > 0 } ?: 1L
+            val min = balances.minOrNull() ?: BigInteger.ZERO
+            val max = balances.maxOrNull() ?: BigInteger.ZERO
+            val span = (max - min).takeIf { it.signum() > 0 } ?: BigInteger.ONE
             val stepX = if (balances.size > 1) size.width / (balances.size - 1) else 0f
             val points = balances.mapIndexed { index, value ->
                 Offset(
                     x = stepX * index,
-                    y = size.height - ((value - min).toFloat() / span) * (size.height - 16f) - 8f
+                    y = size.height - boundedMoneyRatio(value - min,span) * (size.height - 16f) - 8f
                 )
             }
             for (index in 0 until points.size - 1) {

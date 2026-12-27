@@ -32,6 +32,10 @@ EXPECTED = {
     "CompleteBackupV4PrototypeRoomTest": (
         "isolatedV24FullSeventeenTablesRoundTripDurablyWithoutActivatingV4",
     ),
+    "ExactFinanceReadAndroidTest": (
+        "physicalExactAggregateSnapshotsPreserveAllStoredRows",
+        "actualReportsExactDisplayAndRealCsvXlsxPdfExports",
+    ),
     "ExactFinanceWriteAndroidTest": (
         "actualInstallmentAndDongiInputsReviewAndSingleLedgerSave",
         "physicalExactWritesRejectOverflowStaleDuplicateAndPreserveUnrelatedRows",

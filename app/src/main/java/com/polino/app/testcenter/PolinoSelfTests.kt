@@ -1,5 +1,7 @@
 package com.polino.app.testcenter
 
+import com.polino.app.data.exact
+
 import com.polino.app.BuildConfig
 import com.polino.app.dashboard.JalaliDate
 import com.polino.app.dashboard.RadarKind
@@ -195,7 +197,7 @@ internal object PolinoSelfTests {
                 DebtEntity("d4", "مریم", 999_000, true, settled = true),
                 DebtEntity("d5", "حسن", 888_000, false, settled = true)
             )
-            eq(Pair(500_000L, 150_000L), unsettledTotals(debts), "جمع طلب و بدهی باز")
+            eq(Pair(500_000L.exact(), 150_000L.exact()), unsettledTotals(debts), "جمع طلب و بدهی باز")
             "طلب باز 500000، بدهی باز 150000"
         },
         TestCase("ماهانه: فیلتر ماه و جمع", "فقط تراکنش‌های همان ماه شمسی، بدون تاریخ کنار می‌رود") {
@@ -213,8 +215,8 @@ internal object PolinoSelfTests {
             val month = transactionsInMonth(all, "1405-08")
             eq(3, month.size, "تعداد تراکنش‌های آبان ۱۴۰۵")
             val totals = monthTotals(month)
-            eq(500_000L, totals.income, "درآمد آبان ۱۴۰۵")
-            eq(250_000L, totals.expense, "هزینه آبان ۱۴۰۵")
+            eq(500_000L.exact(), totals.income, "درآمد آبان ۱۴۰۵")
+            eq(250_000L.exact(), totals.expense, "هزینه آبان ۱۴۰۵")
             "درآمد 500000، هزینه 250000"
         },
         TestCase("ماهانه: هزینه هر دسته", "هزینه دسته‌ها از بیشترین به کمترین مرتب می‌شود") {
@@ -226,7 +228,7 @@ internal object PolinoSelfTests {
                 tx("c4", "حقوق", 500_000, true, "حقوق", day)
             )
             eq(
-                listOf("خوراک" to 250_000L, "حمل" to 100_000L),
+                listOf("خوراک" to 250_000L.exact(), "حمل" to 100_000L.exact()),
                 spentByCategory(month),
                 "هزینه دسته‌های ماه"
             )

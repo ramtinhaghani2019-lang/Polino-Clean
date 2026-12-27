@@ -1,5 +1,10 @@
 package com.polino.app.dashboard
 
+import com.polino.app.data.exact
+import com.polino.app.data.sumExact
+import com.polino.app.data.boundedMoneyRatio
+import java.math.BigInteger
+
 import com.polino.app.data.BudgetEntity
 import com.polino.app.data.MoneyTransaction
 import java.text.NumberFormat
@@ -7,7 +12,9 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 
-internal data class MonthTotals(val income: Long, val expense: Long)
+internal data class MonthTotals(val income: BigInteger, val expense: BigInteger) {
+    constructor(income: Long, expense: Long) : this(income.exact(), expense.exact())
+}
 
 /** تراکنش‌های یک ماه شمسی؛ ورودی‌های بدون تاریخ (قدیمی) کنار گذاشته می‌شوند. */
 internal fun transactionsInMonth(
@@ -19,23 +26,27 @@ internal fun transactionsInMonth(
     }
 
 internal fun monthTotals(monthTransactions: List<MoneyTransaction>): MonthTotals {
-    val income = monthTransactions.filter { it.income }.sumOf { it.amount }
-    val expense = monthTransactions.filterNot { it.income }.sumOf { it.amount }
+    val income = monthTransactions.filter { it.income }.sumExact { it.amount }
+    val expense = monthTransactions.filterNot { it.income }.sumExact { it.amount }
     return MonthTotals(income, expense)
 }
 
 /** هزینه هر دسته در ماه، از بیشترین به کمترین. */
-internal fun spentByCategory(monthTransactions: List<MoneyTransaction>): List<Pair<String, Long>> =
+internal fun spentByCategory(monthTransactions: List<MoneyTransaction>): List<Pair<String, BigInteger>> =
     monthTransactions.filterNot { it.income }
         .groupBy { it.category }
-        .map { (category, items) -> category to items.sumOf { it.amount } }
+        .map { (category, items) -> category to items.sumExact { it.amount } }
         .sortedByDescending { it.second }
 
 /** دسته‌ای که هزینه ماه جاری‌اش از بودجه‌اش گذشته است. */
-internal data class OverspentCategory(val category: String, val spent: Long, val limit: Long)
+internal data class OverspentCategory(val category: String, val spent: BigInteger, val limit: BigInteger) {
+    constructor(category: String, spent: Long, limit: Long) : this(category, spent.exact(), limit.exact())
+}
 
 /** دسته‌ای که هزینه ماه جاری‌اش به ۸۰٪ سقف بودجه‌اش رسیده ولی هنوز رد نشده است. */
-internal data class NearingCategory(val category: String, val spent: Long, val limit: Long)
+internal data class NearingCategory(val category: String, val spent: BigInteger, val limit: BigInteger) {
+    constructor(category: String, spent: Long, limit: Long) : this(category, spent.exact(), limit.exact())
+}
 
 /**
  * دسته‌های نزدیک به سقف بودجه ماه جاری (از ۸۰٪ سقف تا زیر سقف)، از
@@ -48,13 +59,13 @@ internal fun nearingCategories(
 ): List<NearingCategory> {
     val spent = spentByCategory(monthTransactions).toMap()
     return budgets.mapNotNull { budget ->
-        val spentAmount = spent[budget.category] ?: 0L
-        if (spentAmount < budget.limitAmount && spentAmount * 5 >= budget.limitAmount * 4) {
-            NearingCategory(budget.category, spentAmount, budget.limitAmount)
+        val spentAmount = spent[budget.category] ?: BigInteger.ZERO
+        if (budget.limitAmount > 0L && spentAmount < budget.limitAmount.exact() && spentAmount * 5L.exact() >= budget.limitAmount.exact() * 4L.exact()) {
+            NearingCategory(budget.category, spentAmount, budget.limitAmount.exact())
         } else {
             null
         }
-    }.sortedByDescending { it.spent.toDouble() / it.limit }
+    }.sortedWith { a,b -> (b.spent * a.limit).compareTo(a.spent * b.limit) }
 }
 
 /**
@@ -68,16 +79,18 @@ internal fun overspentCategories(
 ): List<OverspentCategory> {
     val spent = spentByCategory(monthTransactions).toMap()
     return budgets.mapNotNull { budget ->
-        val spentAmount = spent[budget.category] ?: 0L
-        if (spentAmount > budget.limitAmount) {
-            OverspentCategory(budget.category, spentAmount, budget.limitAmount)
+        val spentAmount = spent[budget.category] ?: BigInteger.ZERO
+        if (spentAmount > budget.limitAmount.exact()) {
+            OverspentCategory(budget.category, spentAmount, budget.limitAmount.exact())
         } else {
             null
         }
     }.sortedByDescending { it.spent - it.limit }
 }
 
-internal data class MonthTrend(val yearMonth: String, val income: Long, val expense: Long)
+internal data class MonthTrend(val yearMonth: String, val income: BigInteger, val expense: BigInteger) {
+    constructor(yearMonth: String, income: Long, expense: Long) : this(yearMonth, income.exact(), expense.exact())
+}
 
 /** مجموع درآمد و هزینه هر ماه از فهرست داده‌شده، به همان ترتیب ورودی. */
 internal fun monthlyTrend(
@@ -136,7 +149,9 @@ internal fun transactionsInPeriod(
     ReportPeriod.MONTHLY -> transactionsInMonth(transactions, yearMonth)
 }
 
-internal data class DayTotal(val day: Int, val income: Long, val expense: Long)
+internal data class DayTotal(val day: Int, val income: BigInteger, val expense: BigInteger) {
+    constructor(day: Int, income: Long, expense: Long) : this(day, income.exact(), expense.exact())
+}
 
 /** جمع درآمد و هزینه هر روز ماه شمسی؛ روزهای بدون تراکنش صفر می‌گیرند. */
 internal fun dailyTotals(monthTransactions: List<MoneyTransaction>, yearMonth: String): List<DayTotal> {
@@ -144,20 +159,22 @@ internal fun dailyTotals(monthTransactions: List<MoneyTransaction>, yearMonth: S
     val jy = parts.getOrNull(0)?.toIntOrNull() ?: return emptyList()
     val jm = parts.getOrNull(1)?.toIntOrNull() ?: return emptyList()
     val days = JalaliDate.daysInJalaliMonth(jy, jm)
-    val incomeByDay = LongArray(days + 1)
-    val expenseByDay = LongArray(days + 1)
+    val incomeByDay = Array(days + 1) { BigInteger.ZERO }
+    val expenseByDay = Array(days + 1) { BigInteger.ZERO }
     monthTransactions.forEach { tx ->
         if (tx.dateMillis == 0L) return@forEach
         val date = Instant.ofEpochMilli(tx.dateMillis).atZone(ZoneId.systemDefault()).toLocalDate()
         val (ty, tm, td) = JalaliDate.gregorianToJalali(date.year, date.monthValue, date.dayOfMonth)
         if (ty == jy && tm == jm && td in 1..days) {
-            if (tx.income) incomeByDay[td] += tx.amount else expenseByDay[td] += tx.amount
+            if (tx.income) incomeByDay[td] += tx.amount.exact() else expenseByDay[td] += tx.amount.exact()
         }
     }
     return (1..days).map { DayTotal(it, incomeByDay[it], expenseByDay[it]) }
 }
 
-internal data class PeriodBucket(val label: String, val income: Long, val expense: Long)
+internal data class PeriodBucket(val label: String, val income: BigInteger, val expense: BigInteger) {
+    constructor(label: String, income: Long, expense: Long) : this(label, income.exact(), expense.exact())
+}
 
 /** عدد صحیح با ارقام فارسی؛ برای برچسب محور نمودار (مقادیر کوچک، بدون جداکننده). */
 internal fun persianNumber(value: Int): String =
@@ -175,12 +192,12 @@ internal fun bucketByHourOfDay(
     transactions: List<MoneyTransaction>,
     dayMillis: Long
 ): List<PeriodBucket> {
-    val income = LongArray(6)
-    val expense = LongArray(6)
+    val income = Array(6) { BigInteger.ZERO }
+    val expense = Array(6) { BigInteger.ZERO }
     transactions.forEach { tx ->
         if (tx.dateMillis == 0L || !isSameJalaliDay(tx.dateMillis, dayMillis)) return@forEach
         val bucket = (hourOfDay(tx.dateMillis) / 4).coerceIn(0, 5)
-        if (tx.income) income[bucket] += tx.amount else expense[bucket] += tx.amount
+        if (tx.income) income[bucket] += tx.amount.exact() else expense[bucket] += tx.amount.exact()
     }
     return (0 until 6).map { bucket ->
         val start = bucket * 4
@@ -204,14 +221,14 @@ internal fun bucketByWeekday(
     transactions: List<MoneyTransaction>,
     weekStartMillis: Long
 ): List<PeriodBucket> {
-    val income = LongArray(7)
-    val expense = LongArray(7)
+    val income = Array(7) { BigInteger.ZERO }
+    val expense = Array(7) { BigInteger.ZERO }
     val weekEnd = weekStartMillis + 7L * 24 * 60 * 60 * 1000
     transactions.forEach { tx ->
         if (tx.dateMillis !in weekStartMillis until weekEnd) return@forEach
         val date = Instant.ofEpochMilli(tx.dateMillis).atZone(ZoneId.systemDefault()).toLocalDate()
         val index = (date.dayOfWeek.value + 1) % 7
-        if (tx.income) income[index] += tx.amount else expense[index] += tx.amount
+        if (tx.income) income[index] += tx.amount.exact() else expense[index] += tx.amount.exact()
     }
     return JALALI_WEEKDAYS.mapIndexed { index, name ->
         PeriodBucket(name, income[index], expense[index])
@@ -232,13 +249,13 @@ internal fun bucketByJalaliMonth(
     transactions: List<MoneyTransaction>,
     jalaliYear: Int
 ): List<PeriodBucket> {
-    val income = LongArray(13)
-    val expense = LongArray(13)
+    val income = Array(13) { BigInteger.ZERO }
+    val expense = Array(13) { BigInteger.ZERO }
     transactions.forEach { tx ->
         if (tx.dateMillis == 0L || jalaliYearOf(tx.dateMillis) != jalaliYear) return@forEach
         val month = jalaliTripleOf(tx.dateMillis).second
         if (month in 1..12) {
-            if (tx.income) income[month] += tx.amount else expense[month] += tx.amount
+            if (tx.income) income[month] += tx.amount.exact() else expense[month] += tx.amount.exact()
         }
     }
     return (1..12).map { month ->

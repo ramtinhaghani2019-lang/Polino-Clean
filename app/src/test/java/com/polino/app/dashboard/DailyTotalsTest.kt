@@ -40,7 +40,7 @@ class DailyTotalsTest {
         val dateless = MoneyTransaction("id-none", "none", 800000, false, "سایر", 0L)
         val days = dailyTotals(listOf(other, dateless), "1405-08")
         assertEquals(30, days.size)
-        assertEquals(true, days.all { it.income == 0L && it.expense == 0L })
+        assertEquals(true, days.all { it.income.signum() == 0 && it.expense.signum() == 0 })
     }
 
     @Test

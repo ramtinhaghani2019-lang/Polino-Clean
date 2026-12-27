@@ -1,5 +1,8 @@
 package com.polino.app.dashboard
 
+import java.math.BigInteger
+import com.polino.app.data.sumSignedExact
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -54,9 +57,9 @@ private val AccountsPurple = Color(0xFFA855F7)
  * مانده یک حساب از تراکنش‌هایش: درآمدها مثبت، هزینه‌ها منفی.
  * همان فرمول کارت‌های مدیریت و ورق جزئیات حساب.
  */
-internal fun accountBalance(transactions: List<MoneyTransaction>, accountId: String): Long =
+internal fun accountBalance(transactions: List<MoneyTransaction>, accountId: String): BigInteger =
     transactions.filter { it.accountId == accountId }
-        .sumOf { if (it.income) it.amount else -it.amount }
+        .sumSignedExact({ it.amount }, { it.income })
 
 /**
  * صفحه اختصاصی «حساب‌ها و کارت‌های بانکی»، عین عکس پرگار: کارت‌های تیره

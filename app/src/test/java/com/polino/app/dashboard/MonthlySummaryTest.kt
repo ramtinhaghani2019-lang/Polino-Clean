@@ -1,5 +1,7 @@
 package com.polino.app.dashboard
 
+import com.polino.app.data.exact
+
 import com.polino.app.data.MoneyTransaction
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -32,10 +34,10 @@ class MonthlySummaryTest {
         val month = transactionsInMonth(list, "1405-08")
         assertEquals(3, month.size)
         val totals = monthTotals(month)
-        assertEquals(2000000L, totals.income)
-        assertEquals(150000L, totals.expense)
+        assertEquals(2000000L.exact(), totals.income)
+        assertEquals(150000L.exact(), totals.expense)
         val spent = spentByCategory(month)
-        assertEquals(listOf("خوراک" to 100000L, "مسکن" to 50000L), spent)
+        assertEquals(listOf("خوراک" to 100000L.exact(), "مسکن" to 50000L.exact()), spent)
     }
 
     @Test

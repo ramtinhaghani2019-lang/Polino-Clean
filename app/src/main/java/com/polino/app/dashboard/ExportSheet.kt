@@ -1,5 +1,7 @@
 package com.polino.app.dashboard
 
+import com.polino.app.data.sumExact
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -130,8 +132,8 @@ private fun debtExportSection(
 ): XlsxSection {
     val grouped = items.groupBy { it.personName }.toSortedMap()
     val rows = grouped.map { (person, list) ->
-        val settled = list.filter { it.settled }.sumOf { it.amount }
-        val remaining = list.filterNot { it.settled }.sumOf { it.amount }
+        val settled = list.filter { it.settled }.sumExact { it.amount }
+        val remaining = list.filterNot { it.settled }.sumExact { it.amount }
         listOf(
             XlsxCell.Text(person),
             XlsxCell.Number(settled + remaining),

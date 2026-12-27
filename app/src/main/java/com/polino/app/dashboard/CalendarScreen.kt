@@ -1,5 +1,10 @@
 package com.polino.app.dashboard
 
+import com.polino.app.data.exact
+import com.polino.app.data.sumExact
+import com.polino.app.data.boundedMoneyRatio
+import java.math.BigInteger
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -126,12 +131,12 @@ fun CalendarScreen() {
     }
     // مجموع درآمد/هزینه هر روز شمسی برای همه تراکنش‌ها (نمای هفته ممکن است دو ماه را بپوشاند).
     val allDayTotals = remember(transactions) {
-        val totals = mutableMapOf<Triple<Int, Int, Int>, Pair<Long, Long>>()
+        val totals = mutableMapOf<Triple<Int, Int, Int>, Pair<BigInteger, BigInteger>>()
         transactions.forEach { tx ->
             val day = jalaliDayOf(tx.dateMillis)
-            val current = totals[day] ?: (0L to 0L)
-            totals[day] = if (tx.income) (current.first + tx.amount) to current.second
-            else current.first to (current.second + tx.amount)
+            val current = totals[day] ?: (BigInteger.ZERO to BigInteger.ZERO)
+            totals[day] = if (tx.income) (current.first + tx.amount.exact()) to current.second
+            else current.first to (current.second + tx.amount.exact())
         }
         totals
     }
@@ -160,8 +165,8 @@ fun CalendarScreen() {
     val dayEvents = remember(events, jy, jm, selectedDay) {
         eventsOnDay(events, JalaliDate.jalaliToMillis(jy, jm, selectedDay))
     }
-    val dayIncome = dayTransactions.filter { it.income }.sumOf { it.amount }
-    val dayExpense = dayTransactions.filterNot { it.income }.sumOf { it.amount }
+    val dayIncome = dayTransactions.filter { it.income }.sumExact { it.amount }
+    val dayExpense = dayTransactions.filterNot { it.income }.sumExact { it.amount }
     // برچسب کامل روز انتخاب‌شده (مثل «چهارشنبه ۱۳ آبان ۱۴۰۵») برای کارت خلاصه و سربرگ رویدادها.
     val selectedDayLabel = "${weekdayName(jy, jm, selectedDay)} $selectedDay ${JalaliDate.jalaliMonthDisplay(selectedYearMonth)}"
     // مرحله ۱۱۳: رنگ‌های نمونه‌برداری‌شده از فریم پرگار فقط در تم تیره اعمال می‌شوند.
@@ -406,7 +411,7 @@ fun CalendarScreen() {
             }
             weekDays.forEach { (wy, wm, wd) ->
                 item {
-                    val totals = allDayTotals[Triple(wy, wm, wd)] ?: (0L to 0L)
+                    val totals = allDayTotals[Triple(wy, wm, wd)] ?: (BigInteger.ZERO to BigInteger.ZERO)
                     val hasEvent = eventsOnDay(events, JalaliDate.jalaliToMillis(wy, wm, wd)).isNotEmpty()
                     val isFridayRow = jalaliWeekdayIndex(wy, wm, wd) == 6
                     Card(
@@ -441,14 +446,14 @@ fun CalendarScreen() {
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (totals.first > 0) {
+                                if (totals.first.signum() > 0) {
                                     Box(
                                         Modifier
                                             .size(6.dp)
                                             .background(Color(0xFF34C89E), CircleShape)
                                     )
                                 }
-                                if (totals.second > 0) {
+                                if (totals.second.signum() > 0) {
                                     Box(
                                         Modifier
                                             .size(6.dp)
@@ -546,7 +551,7 @@ fun CalendarScreen() {
                         Text(
                             money(dayIncome - dayExpense),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = if (dayIncome - dayExpense >= 0) Color(0xFF64C0AB)
+                            color = if ((dayIncome - dayExpense).signum() >= 0) Color(0xFF64C0AB)
                             else Color(0xFFF87171)
                         )
                     }

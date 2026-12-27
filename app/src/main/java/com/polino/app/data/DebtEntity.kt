@@ -1,5 +1,7 @@
 package com.polino.app.data
 
+import java.math.BigInteger
+
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Insert
@@ -39,11 +41,11 @@ internal interface DebtDao {
 }
 
 /** جمع طلب‌های تسویه‌نشده و بدهی‌های تسویه‌نشده، به ترتیب. */
-internal fun unsettledTotals(debts: List<DebtEntity>): Pair<Long, Long> {
+internal fun unsettledTotals(debts: List<DebtEntity>): Pair<BigInteger, BigInteger> {
     val open = debts.filter { !it.settled }
     return Pair(
-        open.filter { it.isReceivable }.sumOf { it.amount },
-        open.filter { !it.isReceivable }.sumOf { it.amount }
+        open.filter { it.isReceivable }.sumExact { it.amount },
+        open.filter { !it.isReceivable }.sumExact { it.amount }
     )
 }
 

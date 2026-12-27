@@ -1,5 +1,8 @@
 package com.polino.app.dashboard
 
+import java.math.BigInteger
+import com.polino.app.data.sumExactValues
+
 import com.polino.app.data.MoneyTransaction
 
 internal enum class RadarKind { UP, DOWN, NEW }
@@ -24,9 +27,9 @@ internal fun spendingInsights(
     val insights = mutableListOf<RadarInsight>()
     current.entries
         .mapNotNull { (category, amount) ->
-            val prev = previous[category] ?: 0L
+            val prev = previous[category] ?: BigInteger.ZERO
             when {
-                prev == 0L -> RadarInsight(
+                prev.signum() == 0 -> RadarInsight(
                     "هزینه «$category» تازه به خرج‌های این ماه اضافه شده (${money(amount)})",
                     RadarKind.NEW
                 ) to null
@@ -38,14 +41,15 @@ internal fun spendingInsights(
             }
         }
         .sortedWith(
-            compareByDescending<Pair<RadarInsight, Long?>> { it.second ?: Long.MAX_VALUE }
+            compareByDescending<Pair<RadarInsight, BigInteger?>> { it.first.kind == RadarKind.NEW }
+                .thenByDescending { it.second ?: BigInteger.ZERO }
                 .thenBy { it.first.text }
         )
         .map { it.first }
         .take(3)
         .let { insights.addAll(it) }
-    val currentTotal = current.values.sum()
-    val previousTotal = previous.values.sum()
+    val currentTotal = current.values.sumExactValues { it }
+    val previousTotal = previous.values.sumExactValues { it }
     if (currentTotal < previousTotal) {
         insights.add(
             RadarInsight(

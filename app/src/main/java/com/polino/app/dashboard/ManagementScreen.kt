@@ -1,5 +1,7 @@
 package com.polino.app.dashboard
 
+import com.polino.app.data.sumSignedExact
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -304,7 +306,7 @@ fun ManagementScreen(
             .getBoolean(SMS_ENABLED_KEY, false)
     }
 
-    val totalBalance = transactions.sumOf { if (it.income) it.amount else -it.amount }
+    val totalBalance = transactions.sumSignedExact({ it.amount }, { it.income })
     val remindersOpenCount = hubReminderCount(
         installments.count { it.paidCount < it.monthCount }, cheques
     )
@@ -2381,7 +2383,7 @@ internal fun AccountDetailSheet(
     var showMenu by remember { mutableStateOf(false) }
     var showDetectedPicker by remember { mutableStateOf(false) }
     val accountTransactions = transactions.filter { it.accountId == account.id }
-    val balance = accountTransactions.sumOf { if (it.income) it.amount else -it.amount }
+    val balance = accountTransactions.sumSignedExact({ it.amount }, { it.income })
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = sheetDark
@@ -2466,7 +2468,7 @@ internal fun AccountDetailSheet(
                         Text(
                             "${money(balance)} تومان",
                             style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
-                            color = if (balance >= 0) sheetGreen else sheetRed
+                            color = if (balance.signum() >= 0) sheetGreen else sheetRed
                         )
                     }
                 }

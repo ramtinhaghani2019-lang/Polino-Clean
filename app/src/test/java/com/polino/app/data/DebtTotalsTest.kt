@@ -13,12 +13,12 @@ class DebtTotalsTest {
             DebtEntity("3", "سارا", 300000, false, false)
         )
         val (receivable, payable) = unsettledTotals(debts)
-        assertEquals(500000L, receivable)
-        assertEquals(300000L, payable)
+        assertEquals(500000L.exact(), receivable)
+        assertEquals(300000L.exact(), payable)
     }
 
     @Test
     fun unsettledTotals_empty_returnsZeros() {
-        assertEquals(Pair(0L, 0L), unsettledTotals(emptyList()))
+        assertEquals(Pair(0L.exact(), 0L.exact()), unsettledTotals(emptyList()))
     }
 }

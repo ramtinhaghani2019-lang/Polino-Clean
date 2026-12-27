@@ -11,5 +11,12 @@
         <provider android:name="com.polino.app.data.FixtureSmsProvider"
             android:authorities="com.polino.app.test.fixture_sms"
             android:exported="true" android:grantUriPermissions="false" />
+        <!-- Disposable writable export provider; absent from production APK. -->
+        <provider android:name="com.polino.app.data.FixtureReportExportProvider"
+            android:authorities="com.polino.app.test.fixture_report_export"
+            android:exported="true" android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER" /></intent-filter>
+        </provider>
     </application>
 </manifest>

@@ -1,5 +1,11 @@
 package com.polino.app.dashboard
 
+import com.polino.app.data.exact
+import com.polino.app.data.sumExact
+import com.polino.app.data.boundedMoneyRatio
+import java.math.BigInteger
+import com.polino.app.data.sumExactValues
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -92,9 +98,9 @@ fun SmartBudgetScreen(onBack: () -> Unit) {
     /** پیشرفت بودجه همیشه نسبت به کل ماه سنجیده می‌شود، نه حساب فیلترشده. */
     val spentAll = spentByCategory(transactionsInMonth(transactions, selectedYearMonth))
     val isCurrentMonth = selectedYearMonth == JalaliDate.currentJalaliYearMonth()
-    val totalCap = budgets.sumOf { it.limitAmount }
-    val totalSpent = budgets.sumOf { budget ->
-        spentAll.firstOrNull { it.first == budget.category }?.second ?: 0L
+    val totalCap = budgets.sumExact { it.limitAmount }
+    val totalSpent = budgets.sumExactValues { budget ->
+        spentAll.firstOrNull { it.first == budget.category }?.second ?: BigInteger.ZERO
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -160,8 +166,8 @@ fun SmartBudgetScreen(onBack: () -> Unit) {
                 }
             }
             budgets.forEach { budget ->
-                val spentAmount = spentAll.firstOrNull { it.first == budget.category }?.second ?: 0L
-                val remaining = budget.limitAmount - spentAmount
+                val spentAmount = spentAll.firstOrNull { it.first == budget.category }?.second ?: BigInteger.ZERO
+                val remaining = budget.limitAmount.exact() - spentAmount
                 item {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(
@@ -187,8 +193,7 @@ fun SmartBudgetScreen(onBack: () -> Unit) {
                             LinearProgressIndicator(
                                 progress = {
                                     if (budget.limitAmount > 0L) {
-                                        (spentAmount.toFloat() / budget.limitAmount.toFloat())
-                                            .coerceIn(0f, 1f)
+                                        boundedMoneyRatio(spentAmount,budget.limitAmount.exact())
                                     } else {
                                         0f
                                     }
@@ -196,12 +201,12 @@ fun SmartBudgetScreen(onBack: () -> Unit) {
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Text(
-                                if (remaining >= 0) {
+                                if (remaining.signum() >= 0) {
                                     "باقی‌مانده: ${money(remaining)}"
                                 } else {
                                     "بیشتر از بودجه: ${money(-remaining)}"
                                 },
-                                color = if (remaining >= 0) {
+                                color = if (remaining.signum() >= 0) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.error

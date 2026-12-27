@@ -12,7 +12,7 @@ internal fun transactionsToCsv(transactions: List<MoneyTransaction>): String = b
     transactions.forEach { t ->
         append(csvCell(t.title))
         append(',')
-        append(t.amount)
+        append(csvMoney(t.amount))
         append(',')
         append(if (t.income) "درآمد" else "هزینه")
         append(',')
@@ -25,8 +25,23 @@ internal fun transactionsToCsv(transactions: List<MoneyTransaction>): String = b
     }
 }
 
+/** CSV is a spreadsheet-safe view, not a byte-for-byte raw backup.
+ * Prefix text that could be interpreted as a spreadsheet expression.
+ * Monetary numbers are known numeric fields; large integers become text
+ * to avoid the spreadsheet's 15-digit numerical precision loss.
+ */
+private fun csvMoney(value: Long): String {
+    val digits = value.toString()
+    return csvQuoted(if(digits.trimStart('-').length >= 16) "'$digits" else digits)
+}
 private fun csvCell(value: String): String {
-    val needsQuotes = value.contains(',') || value.contains('"') || value.contains('\n')
+    val first = value.firstOrNull()
+    val dangerous = first != null && (first in "=+-@" || first.isWhitespace() ||
+        first.isISOControl() || first == '\uFEFF' || Character.getType(first) == Character.FORMAT.toInt())
+    return csvQuoted(if(dangerous) "'$value" else value)
+}
+private fun csvQuoted(value: String): String {
+    val needsQuotes = value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r')
     val escaped = value.replace("\"", "\"\"")
     return if (needsQuotes) "\"$escaped\"" else escaped
 }

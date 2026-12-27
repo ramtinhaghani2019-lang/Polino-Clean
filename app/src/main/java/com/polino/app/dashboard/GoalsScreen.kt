@@ -1,5 +1,9 @@
 package com.polino.app.dashboard
 
+import com.polino.app.data.sumExact
+import com.polino.app.data.exactMoneyPercent
+import com.polino.app.data.exact
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -148,8 +152,8 @@ fun GoalsScreen(
     }
     val inProgressCount = goals.count { !isGoalCompleted(it) }
     val completedCount = goals.size - inProgressCount
-    val totalSaved = goals.sumOf { it.savedAmount.coerceAtLeast(0) }
-    val totalTarget = goals.sumOf { it.target }
+    val totalSaved = goals.sumExact { it.savedAmount.coerceAtLeast(0) }
+    val totalTarget = goals.sumExact { it.target }
     val overallFraction = goalsOverallFraction(goals)
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -201,7 +205,7 @@ fun GoalsScreen(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                            Text("پیشرفت کل: ${(overallFraction * 100).toInt()}٪")
+                            Text("پیشرفت کل: ${exactMoneyPercent(totalSaved,totalTarget)}٪")
                             LinearProgressIndicator(
                                 progress = { overallFraction },
                                 modifier = Modifier.fillMaxWidth()
@@ -491,7 +495,7 @@ private fun GoalCard(
     onDelete: () -> Unit
 ) {
     val fraction = goalProgressFraction(goal.savedAmount, goal.target)
-    val completed = fraction >= 1f
+    val completed = isGoalCompleted(goal)
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),

@@ -1,5 +1,7 @@
 package com.polino.app.data
 
+import java.math.BigInteger
+
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Insert
@@ -45,5 +47,5 @@ internal fun isChequeReminderOverdue(dueMillis: Long, nowMillis: Long, settled: 
 }
 
 /** جمع مبلغ یادآورهای باز (تسویه‌نشده). */
-internal fun openChequeRemindersTotal(items: List<ChequeReminderEntity>): Long =
-    items.filter { !it.settled }.sumOf { it.amount }
+internal fun openChequeRemindersTotal(items: List<ChequeReminderEntity>): BigInteger =
+    items.filter { !it.settled }.sumExact { it.amount }

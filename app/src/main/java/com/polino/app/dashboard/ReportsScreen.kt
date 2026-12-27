@@ -1,5 +1,10 @@
 package com.polino.app.dashboard
 
+import com.polino.app.data.exact
+import com.polino.app.data.sumExact
+import com.polino.app.data.boundedMoneyRatio
+import java.math.BigInteger
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
@@ -144,28 +149,9 @@ fun ReportsScreen(onBack: () -> Unit) {
                     val viewed = transactionsInMonth(transactions, selectedYearMonth).filter {
                         selectedAccountId == "all" || it.accountId == selectedAccountId
                     }
-                    val totals = monthTotals(viewed)
-                    val spent = spentByCategory(viewed)
-                    val spentAll = spentByCategory(transactionsInMonth(transactions, selectedYearMonth))
                     val accountLabel = if (selectedAccountId == "all") "همه حساب‌ها"
                     else accounts.firstOrNull { it.id == selectedAccountId }?.name ?: "همه حساب‌ها"
-                    val lines = buildList {
-                        add("گزارش ماه ${JalaliDate.jalaliMonthDisplay(selectedYearMonth)} ($accountLabel)")
-                        add("درآمد: ${money(totals.income)} تومان")
-                        add("هزینه: ${money(totals.expense)} تومان")
-                        add("مانده: ${money(totals.income - totals.expense)} تومان")
-                        add("")
-                        add("هزینه‌ها به تفکیک دسته:")
-                        spent.forEach { (category, amount) ->
-                            add("$category: ${money(amount)} تومان")
-                        }
-                        add("")
-                        add("بودجه‌ها:")
-                        budgets.forEach { budget ->
-                            val spentAmount = spentAll.firstOrNull { it.first == budget.category }?.second ?: 0L
-                            add("${budget.category}: ${money(spentAmount)} از ${money(budget.limitAmount)} تومان")
-                        }
-                    }
+                    val lines = monthlyPdfLines(selectedYearMonth,accountLabel,viewed,transactions,budgets)
                     context.contentResolver.openOutputStream(uri)?.use { stream ->
                         writePdfReport(stream, lines)
                     } ?: throw IllegalStateException("no output stream")
@@ -192,8 +178,9 @@ fun ReportsScreen(onBack: () -> Unit) {
                         selectedAccountId == "all" || it.accountId == selectedAccountId
                     }
                     val sections = buildExportSections(viewed, debtList, content)
+                    val encoded = sectionsToXlsx(sections)
                     context.contentResolver.openOutputStream(uri)?.use { stream ->
-                        stream.write(sectionsToXlsx(sections))
+                        stream.write(encoded)
                     } ?: throw IllegalStateException("no output stream")
                 }.onSuccess { info = "خروجی اکسل انجام شد." }
                     .onFailure { error = "خروجی اکسل ناموفق بود. دوباره تلاش کنید." }
@@ -252,8 +239,8 @@ fun ReportsScreen(onBack: () -> Unit) {
             periodTransactions, jalaliYearOf(periodAnchorMillis)
         )
     }
-    val maxBucket = (periodBuckets.maxOfOrNull { maxOf(it.income, it.expense) } ?: 0L)
-        .takeIf { it > 0 } ?: 1L
+    val maxBucket = (periodBuckets.maxOfOrNull { maxOf(it.income, it.expense) } ?: BigInteger.ZERO)
+        .takeIf { it.signum() > 0 } ?: BigInteger.ONE
 
     val previousMonthTransactions = transactionsInMonth(
         transactions, JalaliDate.previousJalaliYearMonth(selectedYearMonth)
@@ -475,7 +462,7 @@ fun ReportsScreen(onBack: () -> Unit) {
                         Text(
                             "مانده: ${money(periodTotals.income - periodTotals.expense)}",
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (periodTotals.income - periodTotals.expense >= 0) {
+                            color = if ((periodTotals.income - periodTotals.expense).signum() >= 0) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.error
@@ -492,7 +479,7 @@ fun ReportsScreen(onBack: () -> Unit) {
                 )
             }
             item { Text("هزینه‌ها به تفکیک دسته", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface) }
-            val maxSpent = periodSpent.maxOfOrNull { it.second } ?: 1L
+            val maxSpent = periodSpent.maxOfOrNull { it.second } ?: BigInteger.ONE
             if (periodSpent.isEmpty()) {
                 item { Text("در این بازه هزینه‌ای ثبت نشده است.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             } else {
@@ -508,7 +495,7 @@ fun ReportsScreen(onBack: () -> Unit) {
                             }
                             LinearProgressIndicator(
                                 progress = {
-                                    (amount.toFloat() / maxSpent.toFloat()).coerceIn(0f, 1f)
+                                    boundedMoneyRatio(amount,maxSpent)
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -540,8 +527,8 @@ fun ReportsScreen(onBack: () -> Unit) {
             val trendBase = if (selectedAccountId == "all") transactions
             else transactions.filter { it.accountId == selectedAccountId }
             val trend = monthlyTrend(trendBase, JalaliDate.lastJalaliYearMonths(6, selectedYearMonth))
-            val maxTrend = (trend.maxOfOrNull { maxOf(it.income, it.expense) } ?: 0L)
-                .takeIf { it > 0 } ?: 1L
+            val maxTrend = (trend.maxOfOrNull { maxOf(it.income, it.expense) } ?: BigInteger.ZERO)
+                .takeIf { it.signum() > 0 } ?: BigInteger.ONE
             item {
                 CashFlowBarChartCard(months = trend, maxValue = maxTrend)
             }
@@ -550,8 +537,8 @@ fun ReportsScreen(onBack: () -> Unit) {
                 item { Text("هنوز بودجه‌ای تعیین نشده است.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             budgets.forEach { budget ->
-                val spentAmount = spentAll.firstOrNull { it.first == budget.category }?.second ?: 0L
-                val remaining = budget.limitAmount - spentAmount
+                val spentAmount = spentAll.firstOrNull { it.first == budget.category }?.second ?: BigInteger.ZERO
+                val remaining = budget.limitAmount.exact() - spentAmount
                 item {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(
@@ -576,18 +563,17 @@ fun ReportsScreen(onBack: () -> Unit) {
                             Text("خرج شده: ${money(spentAmount)} از ${money(budget.limitAmount)}")
                             LinearProgressIndicator(
                                 progress = {
-                                    (spentAmount.toFloat() / budget.limitAmount.toFloat())
-                                        .coerceIn(0f, 1f)
+                                    boundedMoneyRatio(spentAmount,budget.limitAmount.exact())
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Text(
-                                if (remaining >= 0) {
+                                if (remaining.signum() >= 0) {
                                     "باقی‌مانده: ${money(remaining)}"
                                 } else {
                                     "بیشتر از بودجه: ${money(-remaining)}"
                                 },
-                                color = if (remaining >= 0) {
+                                color = if (remaining.signum() >= 0) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.error
@@ -613,6 +599,9 @@ fun ReportsScreen(onBack: () -> Unit) {
                 ) {
                     Text(if (legacyMigrationNotice.isEmpty()) "پشتیبان کامل و بازیابی" else "پشتیبان بانک فعلی و بازیابی")
                 }
+            }
+            item {
+                Text("در CSV، متن‌های حساس و مبالغ ۱۶ رقمی و بزرگ‌تر برای باز شدن امن و بدون گرد کردن با پیشوند متنی ذخیره می‌شوند؛ فایل پشتیبان خام نیست. در XLSX مبالغ بزرگ به‌صورت متن دقیق‌اند.", style = MaterialTheme.typography.bodySmall)
             }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -766,7 +755,7 @@ private val ExpenseRed = Color(0xFFFF6B6B)
 private fun PeriodBucketChartCard(
     title: String,
     buckets: List<PeriodBucket>,
-    maxValue: Long
+    maxValue: BigInteger
 ) {
     var selectedIndex by remember { mutableStateOf(buckets.indices.lastOrNull() ?: -1) }
     val isDarkChart = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -809,9 +798,9 @@ private fun PeriodBucketChartCard(
                         ) {
                             val barWidth = size.width * 0.28f
                             val incomeHeight =
-                                if (maxValue > 0) (bucket.income.toFloat() / maxValue.toFloat()) * size.height else 0f
+                                boundedMoneyRatio(bucket.income,maxValue) * size.height
                             val expenseHeight =
-                                if (maxValue > 0) (bucket.expense.toFloat() / maxValue.toFloat()) * size.height else 0f
+                                boundedMoneyRatio(bucket.expense,maxValue) * size.height
                             drawRect(
                                 color = IncomeGreen,
                                 topLeft = Offset(size.width * 0.12f, size.height - incomeHeight),
@@ -862,7 +851,7 @@ private fun PeriodBucketChartCard(
 }
 
 @Composable
-private fun CashFlowBarChartCard(months: List<MonthTrend>, maxValue: Long) {
+private fun CashFlowBarChartCard(months: List<MonthTrend>, maxValue: BigInteger) {
     var selectedIndex by remember { mutableStateOf(months.indices.lastOrNull() ?: -1) }
     val isDarkChart = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val chartContainer = if (isDarkChart) ReportDarkCard else MaterialTheme.colorScheme.surface
@@ -902,9 +891,9 @@ private fun CashFlowBarChartCard(months: List<MonthTrend>, maxValue: Long) {
                         ) {
                             val barWidth = size.width * 0.28f
                             val incomeHeight =
-                                if (maxValue > 0) (month.income.toFloat() / maxValue.toFloat()) * size.height else 0f
+                                boundedMoneyRatio(month.income,maxValue) * size.height
                             val expenseHeight =
-                                if (maxValue > 0) (month.expense.toFloat() / maxValue.toFloat()) * size.height else 0f
+                                boundedMoneyRatio(month.expense,maxValue) * size.height
                             drawRect(
                                 color = IncomeGreen,
                                 topLeft = Offset(size.width * 0.12f, size.height - incomeHeight),

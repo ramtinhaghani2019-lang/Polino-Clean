@@ -22,7 +22,7 @@ class ChequeReminderTest {
             ChequeReminderEntity("c2", "قبض برق", 50_000, 0L, settled = true),
             ChequeReminderEntity("c3", "چک دوم", 25_000, 0L, settled = false)
         )
-        assertEquals(125_000L, openChequeRemindersTotal(items))
-        assertEquals(0L, openChequeRemindersTotal(emptyList()))
+        assertEquals(125_000L.exact(), openChequeRemindersTotal(items))
+        assertEquals(0L.exact(), openChequeRemindersTotal(emptyList()))
     }
 }
