@@ -11,4 +11,5 @@ import androidx.room.RoomDatabase
 @Database(entities = [BudgetEntity::class], version = 1, exportSchema = false)
 internal abstract class BudgetDatabase : RoomDatabase() {
     abstract fun budgetDao(): BudgetDao
+    abstract fun v3BudgetMergeDao(): V3BudgetMergeDao
 }

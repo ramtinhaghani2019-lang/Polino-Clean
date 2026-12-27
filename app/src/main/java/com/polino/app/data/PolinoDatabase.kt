@@ -42,6 +42,7 @@ internal abstract class PolinoDatabase : RoomDatabase() {
     abstract fun accountSmsSenderDao(): AccountSmsSenderDao
     abstract fun planDao(): PlanDao
     abstract fun noteDao(): NoteDao
+    abstract fun v3PrimaryMergeDao(): V3PrimaryMergeDao
 
     companion object {
         /**

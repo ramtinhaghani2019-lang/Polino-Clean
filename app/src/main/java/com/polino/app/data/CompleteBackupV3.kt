@@ -57,31 +57,35 @@ internal data class CompleteBackupV3(
  * Canonical ordering makes equal snapshots comparable independent of SQL tie order.
  */
 internal suspend fun snapshotPrimaryV3(db: PolinoDatabase): PrimaryBackupSnapshotV3 =
-    db.withTransaction {
-        PrimaryBackupSnapshotV3(
-            db.transactionDao().getAll().sortedBy { it.id },
-            db.accountDao().getAll().sortedBy { it.id },
-            db.categoryDao().getAll().sortedBy { it.name },
-            db.recurringDao().getAll().sortedBy { it.id },
-            db.goalDao().getAll().sortedBy { it.id },
-            db.installmentDao().getAll().sortedBy { it.id },
-            db.debtDao().getAll().sortedBy { it.id },
-            db.taskDao().getAll().sortedBy { it.id },
-            db.eventDao().getAll().sortedBy { it.id },
-            db.assetDao().getAll().sortedBy { it.id },
-            db.smsPatternDao().getAll().sortedBy { it.id },
-            db.chequeReminderDao().getAll().sortedBy { it.id },
-            db.accountSmsSenderDao().getAll().sortedWith(compareBy({ it.accountId }, { it.sender })),
-            db.planDao().getAll().sortedBy { it.id },
-            db.noteDao().getAll().sortedBy { it.id }
-        )
-    }
+    db.withTransaction { readPrimaryRowsInTransactionV3(db) }
+
+/** Caller must hold the primary Room transaction; used for authoritative merge reread. */
+internal suspend fun readPrimaryRowsInTransactionV3(db: PolinoDatabase): PrimaryBackupSnapshotV3 =
+    PrimaryBackupSnapshotV3(
+        db.transactionDao().getAll().sortedBy { it.id },
+        db.accountDao().getAll().sortedBy { it.id },
+        db.categoryDao().getAll().sortedBy { it.name },
+        db.recurringDao().getAll().sortedBy { it.id },
+        db.goalDao().getAll().sortedBy { it.id },
+        db.installmentDao().getAll().sortedBy { it.id },
+        db.debtDao().getAll().sortedBy { it.id },
+        db.taskDao().getAll().sortedBy { it.id },
+        db.eventDao().getAll().sortedBy { it.id },
+        db.assetDao().getAll().sortedBy { it.id },
+        db.smsPatternDao().getAll().sortedBy { it.id },
+        db.chequeReminderDao().getAll().sortedBy { it.id },
+        db.accountSmsSenderDao().getAll().sortedWith(compareBy({ it.accountId }, { it.sender })),
+        db.planDao().getAll().sortedBy { it.id },
+        db.noteDao().getAll().sortedBy { it.id }
+    )
 
 /** Separate DB transaction. It is not coordinated atomically with the primary snapshot. */
 internal suspend fun snapshotBudgetsV3(db: BudgetDatabase): List<BudgetEntity> =
-    db.withTransaction {
-        db.budgetDao().getAll().sortedWith(compareBy({ it.yearMonth }, { it.category }))
-    }
+    db.withTransaction { readBudgetRowsInTransactionV3(db) }
+
+/** Caller must hold the budget Room transaction. */
+internal suspend fun readBudgetRowsInTransactionV3(db: BudgetDatabase): List<BudgetEntity> =
+    db.budgetDao().getAll().sortedWith(compareBy({ it.yearMonth }, { it.category }))
 
 /**
  * Two sequential, internally consistent snapshots, NOT a cross-database atomic snapshot.
