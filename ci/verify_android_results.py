@@ -32,6 +32,11 @@ EXPECTED = {
     "CompleteBackupV4PrototypeRoomTest": (
         "isolatedV24FullSeventeenTablesRoundTripDurablyWithoutActivatingV4",
     ),
+    "LegacyLocalMigrationAndroidTest": (
+        "actualStartupAndReportsDiscloseBlockedLegacyWhileCurrentLedgerLoads",
+        "physicalLateRollbackStaleSourceMarkerFailureAndConcurrentLostFlagRetry",
+        "physicalLegacyMigrationStrictIdentityConflictAndTombstonePreservation",
+    ),
     "LegacySmsStartupPreservationTest": (
         "sameDayBankRowsSurviveActualStartupAndReopen",
     ),

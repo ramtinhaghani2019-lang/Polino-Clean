@@ -85,6 +85,7 @@ fun ReportsScreen(onBack: () -> Unit) {
     var accountExpanded by remember { mutableStateOf(false) }
     var categories by remember { mutableStateOf<List<CategoryEntity>>(emptyList()) }
     var error by remember { mutableStateOf("") }
+    var legacyMigrationNotice by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
     var showBudgetDialog by remember { mutableStateOf(false) }
     var showBackupSheet by remember { mutableStateOf(false) }
@@ -101,7 +102,7 @@ fun ReportsScreen(onBack: () -> Unit) {
 
     LaunchedEffect(Unit) {
         runCatching {
-            transactionRepository.migrateIfNeeded()
+            legacyMigrationNotice = transactionRepository.migrateIfNeeded().notice()
             transactions = transactionRepository.getAll()
             accounts = transactionRepository.getAccounts()
             categories = transactionRepository.getCategories()
@@ -273,6 +274,9 @@ fun ReportsScreen(onBack: () -> Unit) {
             contentPadding = PaddingValues(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 120.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (legacyMigrationNotice.isNotEmpty()) {
+                item { Text(legacyMigrationNotice, color = MaterialTheme.colorScheme.error) }
+            }
             item {
                 Box {
                     OutlinedButton(onClick = { accountExpanded = true }) {
@@ -607,7 +611,7 @@ fun ReportsScreen(onBack: () -> Unit) {
                     onClick = { showBackupSheet = true },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("پشتیبان کامل و بازیابی")
+                    Text(if (legacyMigrationNotice.isEmpty()) "پشتیبان کامل و بازیابی" else "پشتیبان بانک فعلی و بازیابی")
                 }
             }
             item {

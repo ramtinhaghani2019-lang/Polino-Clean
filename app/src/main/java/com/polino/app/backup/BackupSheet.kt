@@ -144,6 +144,7 @@ internal fun BackupSheet(
     var files by remember { mutableStateOf<List<ListedBackup>>(emptyList()) }
     var message by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
+    var unconfirmedLegacySource by remember { mutableStateOf<Boolean?>(null) }
     var pendingRestore by remember { mutableStateOf<BackupImport.Accepted?>(null) }
     var restoreBusy by remember { mutableStateOf(false) }
     var v3Input by remember { mutableStateOf<CompleteBackupV3?>(null) }
@@ -182,6 +183,7 @@ internal fun BackupSheet(
     }
 
     LaunchedEffect(Unit) {
+        unconfirmedLegacySource = transactionRepository.legacySourceUnconfirmed()
         refreshFiles()
     }
 
@@ -464,15 +466,19 @@ internal fun BackupSheet(
                 modifier = Modifier.fillMaxWidth()
             )
             Text(
-                "پشتیبان خودکار کامل نسخهٔ ۴ در حافظه خصوصی برنامه و خارج از پشتیبان‌گیری ابری سیستم نگهداری می‌شود؛ با حذف برنامه از بین می‌رود. " +
+                "پشتیبان خودکار نسخهٔ ۴ از بانک اطلاعات فعلی در حافظه خصوصی برنامه و خارج از پشتیبان‌گیری ابری سیستم نگهداری می‌شود؛ با حذف برنامه از بین می‌رود. " +
                     "پشتیبان خودکار ناقص نسخهٔ ۲ در Documents/PolinoBackups (اندروید ۱۰ به بالا) همچنان برقرار است. " +
                     "حذف خودکار نسخه‌های قدیمی‌تر از ۷ روز فقط پس از وجود فایل معتبر همان روز انجام می‌شود؛ پشتیبان‌های دستی حذف خودکار نمی‌شوند.",
                 style = MaterialTheme.typography.bodySmall,
                 color = SheetMuted
             )
-            Text("پشتیبان کامل خصوصی خودکار و پشتیبان دستی نسخهٔ ۴ شامل ۱۷ جدول داده‌اند. نسخهٔ ۳ فاقد سابقهٔ هویت پیامک است؛ نسخهٔ ۱ فقط تراکنش‌ها را دارد. خودکارِ Documents نسخهٔ ۲ و ناقص است. " +
-                "نسخهٔ ۴ در نسخه‌های قدیمی برنامه قابل خواندن نیست. تنظیمات، کلیدها و مجوزهای گوشی در فایل نیستند؛ ثبت بودجه جداگانه است.",
+            Text("پشتیبان خصوصی خودکار و پشتیبان دستی نسخهٔ ۴ شامل ۱۷ جدول بانک اطلاعات فعلی‌اند. نسخهٔ ۳ فاقد سابقهٔ هویت پیامک است؛ نسخهٔ ۱ فقط تراکنش‌ها را دارد. خودکارِ Documents نسخهٔ ۲ و ناقص است. " +
+                "نسخهٔ ۴ در نسخه‌های قدیمی برنامه قابل خواندن نیست. تنظیمات، کلیدها، مجوزهای گوشی و سوابق قدیمی واردنشده در فایل نیستند؛ ثبت بودجه جداگانه است.",
                 style = MaterialTheme.typography.bodySmall, color = SheetMuted)
+            if (unconfirmedLegacySource == true) {
+                Text("مهاجرت منبع سوابق قدیمی هنوز تأیید نشده است. اصل سوابق محلی محفوظ است؛ بخش واردنشده در دفتر کل یا پشتیبان فعلی نیست.",
+                    style = MaterialTheme.typography.bodySmall, color = Color(0xFFFB7185))
+            }
             Text(V2_COVERAGE_NOTICE, style = MaterialTheme.typography.bodySmall, color = SheetMuted)
             if (restoreBusy) Text("در حال بررسی یا ورود فایل…", color = SheetMuted)
             if (message.isNotEmpty()) {
@@ -522,10 +528,10 @@ internal fun BackupSheet(
                             Text(
                                 backupDisplaySize(listed.info.sizeBytes) +
                                     when {
-                                        listed.isPrivateV3 && listed.info.name.startsWith("polino-v4-") -> " • خودکار خصوصی، نسخهٔ ۴ کامل"
+                                        listed.isPrivateV3 && listed.info.name.startsWith("polino-v4-") -> " • خودکار خصوصی، نسخهٔ ۴ (بانک فعلی)"
                                         listed.isPrivateV3 -> " • خودکار خصوصی، نسخهٔ ۳ ناقص"
                                         listed.isAuto -> " • خودکار Documents، نسخهٔ ۲ ناقص"
-                                        listed.info.name.startsWith("polino-v4-backup-") -> " • دستی، نسخهٔ ۴ کامل"
+                                        listed.info.name.startsWith("polino-v4-backup-") -> " • دستی، نسخهٔ ۴ (بانک فعلی)"
                                         listed.info.name.startsWith("polino-v3-backup-") -> " • دستی، نسخهٔ ۳ ناقص"
                                         else -> " • دستی، نسخهٔ قدیمی"
                                     },

@@ -178,6 +178,7 @@ fun FinanceDashboard(
     var showDialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<MoneyTransaction?>(null) }
     var error by remember { mutableStateOf("") }
+    var legacyMigrationNotice by remember { mutableStateOf("") }
     var accounts by remember { mutableStateOf<List<AccountEntity>>(emptyList()) }
     var categories by remember { mutableStateOf<List<CategoryEntity>>(emptyList()) }
     var budgets by remember { mutableStateOf<List<BudgetEntity>>(emptyList()) }
@@ -230,7 +231,7 @@ fun FinanceDashboard(
 
     LaunchedEffect(Unit) {
         runCatching {
-            repository.migrateIfNeeded()
+            legacyMigrationNotice = repository.migrateIfNeeded().notice()
             // رکوردهای بانکی قدیمی بدون شناسهٔ معتبر پیامک حفظ می‌شوند.
             // شباهت مبلغ، جهت و روز دلیل حذف خودکار نیست.
             // بذر یک‌بارمصرف الگوهای پیش‌فرض پیامک بانکی (مرحله ۱۲۰)؛
@@ -362,6 +363,10 @@ fun FinanceDashboard(
                     )
                     Text("نسخه ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            }
+            if (legacyMigrationNotice.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(legacyMigrationNotice, color = MaterialTheme.colorScheme.error)
             }
             if (error.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))

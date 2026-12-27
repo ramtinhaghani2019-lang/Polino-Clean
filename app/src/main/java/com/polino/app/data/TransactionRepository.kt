@@ -465,14 +465,13 @@ internal class TransactionRepository(context: Context) {
     /**
      * مهاجرت یک‌بارمصرف از JSON قدیمی SharedPreferences به Room.
      * JSON قدیمی دست نمی‌خورد و به‌عنوان پشتیبان باقی می‌ماند؛
-     * پرچم مهاجرت از اجرای دوباره جلوگیری می‌کند.
+     * نشان پایان فقط پس از ثبت امن و تأیید منبع ذخیره می‌شود؛ تکرار دقیق بی‌اثر است.
      */
-    suspend fun migrateIfNeeded() {
-        if (prefs.getBoolean(KEY_MIGRATED, false)) return
-        val parsed = parseLegacyTransactions(prefs.getString(KEY, "[]") ?: "[]")
-        if (parsed.isNotEmpty()) dao.insertAll(parsed.map { it.toEntity() })
-        prefs.edit().putBoolean(KEY_MIGRATED, true).apply()
-    }
+    suspend fun migrateIfNeeded(): LegacyMigrationResult =
+        migrateLegacyLocal(database, SharedPrefsLegacyLocalState(prefs))
+
+    suspend fun legacySourceUnconfirmed(): Boolean =
+        legacyLocalSourceUnconfirmed(SharedPrefsLegacyLocalState(prefs))
 
     /**
      * بذر یک‌بارمصرف الگوهای پیش‌فرض پیامک بانکی (مرحله ۱۲۰): فقط
@@ -492,8 +491,6 @@ internal class TransactionRepository(context: Context) {
 
     private companion object {
         const val PREFS = "polino_finance_v1"
-        const val KEY = "transactions"
-        const val KEY_MIGRATED = "room_migrated_v1"
         const val KEY_SMS_PATTERN_SEEDS_V1 = "sms_pattern_seeds_v1"
     }
 }
