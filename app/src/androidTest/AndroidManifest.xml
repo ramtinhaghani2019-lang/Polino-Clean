@@ -7,5 +7,9 @@
             android:permission="android.permission.MANAGE_DOCUMENTS">
             <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER" /></intent-filter>
         </provider>
+        <!-- Test APK only; signature-checked, read-only synthetic SMS rows. -->
+        <provider android:name="com.polino.app.data.FixtureSmsProvider"
+            android:authorities="com.polino.app.test.fixture_sms"
+            android:exported="true" android:grantUriPermissions="false" />
     </application>
 </manifest>

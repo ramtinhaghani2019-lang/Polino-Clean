@@ -8,7 +8,8 @@ import sys
 import xml.etree.ElementTree as ET
 
 # Exact method sets recorded from the accepted Stage132B R03 artifacts for
-# both API26 and API35. A new/renamed test requires explicit review here too.
+# both API26 and API35, plus reviewed isolated Stage133A methods.
+# A new/renamed test requires explicit review here too.
 EXPECTED = {
     "AtomicPaymentTest": (
         "concurrentStalePaymentsAndRollbackPreserveRealRoomRows",
@@ -36,6 +37,11 @@ EXPECTED = {
     ),
     "PaymentUiTest": (
         "realManagementButtonsWriteOneLedgerEntryEach",
+    ),
+    "SmsProviderAdapterAndroidTest": (
+        "actualAddressOnlyReadsAndExactProviderMultipartBindings",
+        "actualProviderTypedReadFailuresAndBoundedContinuation",
+        "disposableAndroidKeyStoreIdentityReopensAndLostKeyFailsClosed",
     ),
     "SmsProvenancePrototypeRoomTest": (
         "lateProvenanceFailureAndLedgerCollisionRollBackBothThenFreshRetry",
