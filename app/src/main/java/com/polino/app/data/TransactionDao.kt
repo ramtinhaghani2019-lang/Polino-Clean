@@ -11,6 +11,9 @@ internal interface TransactionDao {
     @Query("SELECT * FROM transactions ORDER BY dateMillis DESC")
     suspend fun getAll(): List<TransactionEntity>
 
+    @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): TransactionEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: TransactionEntity)
 

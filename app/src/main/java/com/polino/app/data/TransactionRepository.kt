@@ -347,6 +347,12 @@ internal class TransactionRepository(context: Context) {
 
     suspend fun addInstallment(item: InstallmentEntity) = installmentDao.upsert(item)
 
+    suspend fun createNewInstallment(item: InstallmentEntity): NewFinanceWriteResult =
+        writeNewInstallment(database, item)
+
+    suspend fun createReviewedDongiShare(reviewed: ReviewedDongiShare): NewFinanceWriteResult =
+        writeReviewedDongi(database, reviewed)
+
     suspend fun deleteInstallment(id: String) = installmentDao.deleteById(id)
 
     suspend fun getDebts(): List<DebtEntity> = debtDao.getAll()

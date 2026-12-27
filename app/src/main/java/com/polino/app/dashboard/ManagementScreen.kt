@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -82,6 +83,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -99,6 +101,9 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -126,9 +131,15 @@ import com.polino.app.data.isValidAssetInput
 import com.polino.app.data.isTaskOverdue
 import com.polino.app.data.unsettledTotals
 import com.polino.app.data.MoneyTransaction
-import com.polino.app.data.dongiShares
+import com.polino.app.data.calculateExactDongi
+import com.polino.app.data.exactQuickAdd
+import com.polino.app.data.parseWholeToman
+import com.polino.app.data.parseWholeCount
+import com.polino.app.data.exactInstallmentTotal
+import com.polino.app.data.ReviewedDongiShare
+import com.polino.app.data.NewFinanceWriteResult
+import com.polino.app.data.validDongiNames
 import com.polino.app.data.DongiMember
-import com.polino.app.data.dongiSettlements
 import com.polino.app.data.installmentProgressFraction
 import com.polino.app.data.RecurringEntity
 import java.util.UUID
@@ -982,9 +993,50 @@ fun ManagementScreen(
     }
 
     if (showDongiSheet) {
+        var dongiMembers by remember {
+            mutableStateOf(listOf(
+                DongiDraftMember(UUID.randomUUID().toString(), "من"),
+                DongiDraftMember(UUID.randomUUID().toString(), "نفر ۲")
+            ))
+        }
+        var ownMemberId by remember { mutableStateOf<String?>(null) }
+        var dongiAccountId by remember { mutableStateOf(accounts.firstOrNull { it.id == "main" }?.id) }
+        var dongiSaving by remember { mutableStateOf(false) }
+        var savedFingerprints by remember { mutableStateOf<Set<DongiFingerprint>>(emptySet()) }
+        var pendingShare by remember { mutableStateOf<DongiUiReview?>(null) }
+        var dongiError by remember { mutableStateOf("") }
+        var quickErrorFor by remember { mutableStateOf<String?>(null) }
+        val parsedAmounts = dongiMembers.map { parseWholeToman(it.paidText, emptyMeansZero = true) }
+        val parsedGroup = if (parsedAmounts.any { it == null }) null else dongiMembers.mapIndexed { i, member ->
+            DongiMember(member.name.trim(), parsedAmounts[i]!!, member.settled)
+        }
+        val invalidGroup = when {
+            dongiMembers.isEmpty() -> "حداقل یک نفر اضافه کنید."
+            dongiMembers.any { it.name.isBlank() } -> "نام همه اعضا را مشخص کنید."
+            dongiMembers.map { it.name.trim() }.toSet().size != dongiMembers.size -> "نام اعضا باید مشخص و متفاوت باشد."
+            parsedGroup == null -> "مبلغ پرداختی معتبر نیست؛ فقط ارقام صحیح غیرمنفی وارد کنید."
+            else -> ""
+        }
+        val calculation = if (invalidGroup.isEmpty() && parsedGroup != null && validDongiNames(parsedGroup))
+            calculateExactDongi(parsedGroup) else null
+        val dongiSharesList = calculation?.shares.orEmpty()
+        val dongiSettlementsList = calculation?.settlements.orEmpty()
+        val chosenIndex = dongiMembers.indexOfFirst { it.id == ownMemberId }
+        val chosenAccount = accounts.firstOrNull { it.id == dongiAccountId }
+        val selectedShare = dongiSharesList.getOrNull(chosenIndex)
+        val fingerprint = if (calculation != null && parsedGroup != null && chosenIndex >= 0 &&
+            ownMemberId != null && chosenAccount != null && selectedShare != null && selectedShare > 0L)
+            DongiFingerprint(parsedGroup, ownMemberId!!, chosenIndex, chosenAccount.id) else null
+        val dongiSaved = fingerprint != null && fingerprint in savedFingerprints
+        fun replaceMember(index: Int, updated: DongiDraftMember) {
+            if (dongiSaving || pendingShare != null) return
+            if (dongiMembers.getOrNull(index) == updated) return
+            dongiMembers = dongiMembers.toMutableList().also { it[index] = updated }
+            quickErrorFor = null; dongiError = ""
+        }
         val dongiSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { showDongiSheet = false },
+            onDismissRequest = { if (!dongiSaving) showDongiSheet = false },
             sheetState = dongiSheetState
         ) {
             LazyColumn(
@@ -993,15 +1045,6 @@ fun ManagementScreen(
             ) {
         item { Text("محاسبه دنگی", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface) }
         item {
-            var dongiMembers by remember {
-                mutableStateOf(
-                    listOf(DongiMember("من", 0L), DongiMember("نفر ۲", 0L))
-                )
-            }
-            var dongiSaved by remember { mutableStateOf(false) }
-            val dongiTotal = dongiMembers.sumOf { it.paid.coerceAtLeast(0L) }
-            val dongiSharesList = dongiShares(dongiTotal, dongiMembers.size)
-            val dongiSettlementsList = dongiSettlements(dongiMembers)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
@@ -1052,7 +1095,7 @@ fun ManagementScreen(
                                             color = Color(0xFFB3ACD6)
                                         )
                                         Text(
-                                            money(dongiTotal),
+                                            calculation?.let { money(it.total) } ?: "—",
                                             style = MaterialTheme.typography.headlineSmall.copy(
                                                 fontWeight = FontWeight.Bold
                                             ),
@@ -1076,6 +1119,7 @@ fun ManagementScreen(
                                         )
                                     }
                                     IconButton(
+                                        enabled = !dongiSaving,
                                         onClick = { dongiMembers = dongiMembers.toList() }
                                     ) {
                                         Icon(
@@ -1098,7 +1142,7 @@ fun ManagementScreen(
                                         color = Color(0xFFB3ACD6)
                                     )
                                     Text(
-                                        dongiShareSummary(dongiSharesList).ifBlank { money(0L) },
+                                        if (calculation == null) "—" else dongiShareSummary(dongiSharesList),
                                         style = MaterialTheme.typography.titleMedium.copy(
                                             fontWeight = FontWeight.Bold
                                         ),
@@ -1115,7 +1159,7 @@ fun ManagementScreen(
                                         color = Color(0xFFB3ACD6)
                                     )
                                     Text(
-                                        dongiSettlementCountText(dongiSettlementsList.size),
+                                        if (calculation == null) "—" else dongiSettlementCountText(dongiSettlementsList.size),
                                         style = MaterialTheme.typography.titleMedium.copy(
                                             fontWeight = FontWeight.Bold
                                         ),
@@ -1125,10 +1169,13 @@ fun ManagementScreen(
                             }
                         }
                     }
+                    if (invalidGroup.isNotEmpty()) Text(invalidGroup, color = MaterialTheme.colorScheme.error)
+                    else if (calculation == null) Text("محاسبه دقیق امکان‌پذیر نیست.", color = MaterialTheme.colorScheme.error)
                     Text("اعضای گروه و مبالغ پرداختی", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                     dongiMembers.forEachIndexed { index, member ->
-                        val share = dongiSharesList.getOrNull(index) ?: 0L
-                        val balance = member.paid.coerceAtLeast(0L) - share
+                        val share = dongiSharesList.getOrNull(index)
+                        val balance = calculation?.balances?.getOrNull(index)
+                        key(member.id) {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
@@ -1144,43 +1191,38 @@ fun ManagementScreen(
                                 ) {
                                     TextField(
                                         value = member.name,
-                                        onValueChange = { newName ->
-                                            dongiMembers = dongiMembers.toMutableList().also {
-                                                it[index] = member.copy(name = newName)
-                                            }
-                                            dongiSaved = false
-                                        },
+                                        onValueChange = { newName -> replaceMember(index, member.copy(name = newName)) },
+                                        enabled = !dongiSaving,
                                         label = { Text("نام شخص") },
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f).semantics { contentDescription = "نام شخص ${index+1}" }
                                     )
                                     IconButton(
+                                        enabled = !dongiSaving,
                                         onClick = {
-                                            dongiMembers = dongiMembers.filterIndexed { i, _ -> i != index }
-                                            dongiSaved = false
+                                            if (pendingShare == null && !dongiSaving) {
+                                                dongiMembers = dongiMembers.filterNot { it.id == member.id }
+                                                if (ownMemberId == member.id) ownMemberId = null
+                                                quickErrorFor = null; dongiError = ""
+                                            }
                                         }
                                     ) {
                                         Icon(
                                             Icons.Default.Delete,
-                                            contentDescription = "حذف شخص",
+                                            contentDescription = "حذف شخص ${index+1}",
                                             tint = MaterialTheme.colorScheme.error
                                         )
                                     }
                                 }
                                 TextField(
-                                    value = if (member.paid == 0L) "" else member.paid.toString(),
-                                    onValueChange = { raw ->
-                                        val value = normalizeDigits(raw)
-                                            .filter { it.isDigit() }
-                                            .toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-                                        dongiMembers = dongiMembers.toMutableList().also {
-                                            it[index] = member.copy(paid = value)
-                                        }
-                                        dongiSaved = false
-                                    },
+                                    value = member.paidText,
+                                    onValueChange = { raw -> replaceMember(index, member.copy(paidText = raw)) },
+                                    enabled = !dongiSaving,
+                                    isError = parsedAmounts[index] == null,
                                     label = { Text("مبلغ پرداختی (تومان)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "مبلغ پرداختی شخص ${index+1}" }
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     listOf(
@@ -1191,37 +1233,51 @@ fun ManagementScreen(
                                     ).forEach { (quick, label) ->
                                         FilterChip(
                                             selected = false,
+                                            enabled = !dongiSaving,
                                             onClick = {
-                                                dongiMembers = dongiMembers.toMutableList().also {
-                                                    it[index] = member.copy(
-                                                        paid = if (quick == 0L) 0L else member.paid + quick
-                                                    )
+                                                if (quick == 0L) {
+                                                    // Explicit zero action, never an implicit fallback.
+                                                    replaceMember(index, member.copy(paidText = ""))
+                                                } else {
+                                                    val next = exactQuickAdd(member.paidText, quick)
+                                                    if (next == null) quickErrorFor = member.id
+                                                    else replaceMember(index, member.copy(paidText = next.toString()))
                                                 }
-                                                dongiSaved = false
                                             },
-                                            label = { Text(label) }
+                                            label = { Text(label) },
+                                            modifier = Modifier.semantics { contentDescription = "افزایش ${quick} شخص ${index+1}" }
                                         )
                                     }
                                 }
-                                val dongiBalanceText = dongiBalanceLabel(member.settled, balance)
+                                if (quickErrorFor == member.id) Text("افزایش مبلغ ممکن نیست؛ مبلغ فعلی نامعتبر است یا از محدوده خارج می‌شود.", color = MaterialTheme.colorScheme.error)
+                                if (parsedAmounts[index] == null) Text("مبلغ پرداختی معتبر نیست.", color = MaterialTheme.colorScheme.error)
+                                val dongiBalanceText = balance?.let { dongiBalanceLabel(member.settled, it) }.orEmpty()
                                 if (dongiBalanceText.isNotEmpty()) {
                                     Text(dongiBalanceText, style = MaterialTheme.typography.bodySmall)
                                 }
+                                FilterChip(
+                                    selected = ownMemberId == member.id,
+                                    enabled = !dongiSaving,
+                                    onClick = {
+                                        if (pendingShare == null) {
+                                            ownMemberId = member.id; dongiError = ""
+                                        }
+                                    },
+                                    label = { Text("انتخاب سهم من") },
+                                    modifier = Modifier.semantics { contentDescription = "انتخاب سهم من شخص ${index+1}" }
+                                )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("سهم: ${money(share)}", style = MaterialTheme.typography.bodyMedium)
+                                    Text("سهم: ${share?.let { money(it) } ?: "—"}", style = MaterialTheme.typography.bodyMedium)
                                     FilterChip(
                                         selected = member.settled,
-                                        onClick = {
-                                            dongiMembers = dongiMembers.toMutableList().also {
-                                                it[index] = member.copy(settled = !member.settled)
-                                            }
-                                            dongiSaved = false
-                                        },
+                                        enabled = !dongiSaving,
+                                        onClick = { replaceMember(index, member.copy(settled = !member.settled)) },
                                         label = { Text("تسویه شده") },
+                                        modifier = Modifier.semantics { contentDescription = "تسویه شده شخص ${index+1}" },
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = Color(0xFF16A34A),
                                             selectedLabelColor = Color.White
@@ -1230,15 +1286,22 @@ fun ManagementScreen(
                                 }
                             }
                         }
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
                     ) {
                         Button(
+                            enabled = !dongiSaving,
                             onClick = {
-                                dongiMembers = dongiMembers + DongiMember("نفر ${dongiMembers.size + 1}", 0L)
-                                dongiSaved = false
+                                if (pendingShare == null) {
+                                    // Unique display suggestion even after deletion.
+                                    var number = dongiMembers.size + 1
+                                    while (dongiMembers.any { it.name.trim() == "نفر $number" }) number++
+                                    dongiMembers = dongiMembers + DongiDraftMember(UUID.randomUUID().toString(), "نفر $number")
+                                    dongiError = ""
+                                }
                             },
                             shape = RoundedCornerShape(28.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -1248,7 +1311,9 @@ fun ManagementScreen(
                         ) { Text("+ افزودن شخص") }
                     }
                     Text("تسویه‌حساب و پرداخت‌ها", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                    if (dongiSettlementsList.isEmpty()) {
+                    if (calculation == null) {
+                        Text("ابتدا اطلاعات معتبر اعضا را تکمیل کنید.", color = MaterialTheme.colorScheme.error)
+                    } else if (dongiSettlementsList.isEmpty() && !calculation.unresolved) {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(20.dp),
@@ -1266,13 +1331,14 @@ fun ManagementScreen(
                                     tint = Color(0xFF34C89E)
                                 )
                                 Text(
-                                    "تمام حساب‌ها متوازن است و هیچ پرداختی لازم نیست.",
+                                    if (dongiMembers.any { it.settled }) "حساب‌های باز متوازن‌اند؛ اعضای علامت‌خورده از پیشنهاد پرداخت کنار گذاشته شدند."
+                                    else "تمام حساب‌ها متوازن است و هیچ پرداختی لازم نیست.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = Color(0xFF34C89E)
                                 )
                             }
                         }
-                    } else {
+                    } else if (dongiSettlementsList.isNotEmpty()) {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(20.dp),
@@ -1285,7 +1351,7 @@ fun ManagementScreen(
                             ) {
                                 dongiSettlementsList.forEach { settlement ->
                                     Text(
-                                        "${settlement.from} به ${settlement.to}: ${money(settlement.amount)}",
+                                        "شخص ${settlement.fromIndex+1} (${dongiMembers[settlement.fromIndex].name.trim()}) به شخص ${settlement.toIndex+1} (${dongiMembers[settlement.toIndex].name.trim()}): ${money(settlement.amount)}",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = Color.White
                                     )
@@ -1293,31 +1359,91 @@ fun ManagementScreen(
                             }
                         }
                     }
-                    if (dongiMembers.isNotEmpty() && dongiSharesList.isNotEmpty()) {
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    repository.upsert(
-                                        MoneyTransaction(
-                                            id = UUID.randomUUID().toString(),
-                                            title = "سهم دنگی",
-                                            amount = dongiSharesList.first(),
-                                            income = false,
-                                            category = "سایر",
-                                            dateMillis = System.currentTimeMillis(),
-                                            accountId = "main",
-                                            note = "محاسبه دنگی: ${money(dongiTotal)} بین ${dongiMembers.size} نفر"
-                                        )
-                                    )
-                                    dongiSaved = true
-                                }
+                    if (calculation?.unresolved == true) {
+                        Text(
+                            "ماندهٔ حل‌نشده اعضای باز: بدهی ${money(calculation.unmatchedDebt)}، طلب ${money(calculation.unmatchedCredit)}. با کنار گذاشتن اعضای تسویه‌شده، همه مانده‌ها پوشش داده نشده‌اند.",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    Text("حساب ثبت سهم", style = MaterialTheme.typography.titleSmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        accounts.forEach { account ->
+                            item(key = account.id) {
+                                FilterChip(
+                                    selected = dongiAccountId == account.id,
+                                    enabled = !dongiSaving,
+                                    onClick = { if (pendingShare == null) { dongiAccountId = account.id; dongiError = "" } },
+                                    label = { Text(account.name) }
+                                )
                             }
-                        ) {
-                            Text("ثبت سهم من به‌عنوان هزینه")
                         }
                     }
-                    if (dongiSaved) {
-                        Text("سهم شما ثبت شد.", color = MaterialTheme.colorScheme.primary)
+                    if (chosenIndex < 0) Text("ابتدا عضو مربوط به سهم خودتان را انتخاب کنید.")
+                    if (chosenAccount == null) Text("حساب ثبت هزینه را انتخاب کنید.")
+                    if (selectedShare != null && selectedShare <= 0L) Text("سهم صفر به‌عنوان هزینه ثبت نمی‌شود.")
+                    if (dongiError.isNotEmpty()) Text(dongiError, color = MaterialTheme.colorScheme.error)
+                    Button(
+                        enabled = fingerprint != null && !dongiSaving && !dongiSaved && pendingShare == null,
+                        onClick = {
+                            val snapshot = fingerprint
+                            val exact = calculation
+                            val amount = selectedShare
+                            if (snapshot != null && exact != null && amount != null && chosenAccount != null &&
+                                !dongiSaving && !dongiSaved && pendingShare == null) {
+                                pendingShare = DongiUiReview(snapshot, ReviewedDongiShare(
+                                    UUID.randomUUID().toString(), snapshot.members, snapshot.index,
+                                    exact.total, amount, snapshot.accountId, System.currentTimeMillis()
+                                ), chosenAccount.name)
+                                dongiError = ""
+                            }
+                        }
+                    ) {
+                        Text("ثبت سهم من به‌عنوان هزینه")
+                    }
+                    if (dongiSaved) Text("سهم شما ثبت شد.", color = MaterialTheme.colorScheme.primary)
+                    pendingShare?.let { reviewed ->
+                        AlertDialog(
+                            onDismissRequest = { if (!dongiSaving) pendingShare = null },
+                            title = { Text("بررسی ثبت سهم") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("عضو انتخابی: ${reviewed.fingerprint.members[reviewed.fingerprint.index].name}")
+                                    Text("مبلغ سهم: ${money(reviewed.request.expectedShare)}")
+                                    Text("حساب: ${reviewed.accountName}")
+                                    Text("فقط یک ثبت هزینه در دفتر کل انجام می‌شود؛ پرداخت یا تسویه واقعی انجام نمی‌شود.")
+                                    if (dongiError.isNotEmpty()) Text(dongiError, color = MaterialTheme.colorScheme.error)
+                                }
+                            },
+                            confirmButton = {
+                                Button(enabled = !dongiSaving, onClick = confirm@{
+                                    if (dongiSaving) return@confirm
+                                    if (fingerprint != reviewed.fingerprint) {
+                                        dongiError = "اطلاعات تغییر کرده؛ دوباره سهم را بررسی کنید."
+                                        pendingShare = null
+                                        return@confirm
+                                    }
+                                    dongiSaving = true
+                                    scope.launch {
+                                        try {
+                                            when (repository.createReviewedDongiShare(reviewed.request)) {
+                                                NewFinanceWriteResult.APPLIED -> {
+                                                    savedFingerprints = savedFingerprints + reviewed.fingerprint
+                                                    pendingShare = null
+                                                    dongiError = ""
+                                                    runCatching { transactions = repository.getAll() }
+                                                }
+                                                NewFinanceWriteResult.INVALID -> dongiError = "مبلغ یا حساب دیگر معتبر نیست؛ هزینه ثبت نشد."
+                                                NewFinanceWriteResult.STALE -> dongiError = "شناسه ثبت تکراری است؛ هزینه جدیدی ثبت نشد."
+                                                NewFinanceWriteResult.FAILED -> dongiError = "ثبت سهم ناموفق بود؛ دوباره بررسی کنید."
+                                            }
+                                        } finally { dongiSaving = false }
+                                    }
+                                }) { Text("تأیید ثبت سهم") }
+                            },
+                            dismissButton = {
+                                TextButton(enabled = !dongiSaving, onClick = { pendingShare = null; dongiError = "" }) { Text("انصراف") }
+                            }
+                        )
                     }
                 }
             }
@@ -1330,24 +1456,14 @@ fun ManagementScreen(
         InstallmentSheet(
             accounts = accounts,
             onDismiss = { showInstallmentDialog = false },
-            onSave = { title, bankName, installmentAmount, totalCount, paidCount, startMillis, accountId ->
-                scope.launch {
-                    repository.addInstallment(
-                        InstallmentEntity(
-                            id = UUID.randomUUID().toString(),
-                            title = title,
-                            totalAmount = installmentAmount * totalCount,
-                            monthCount = totalCount,
-                            paidCount = paidCount,
-                            bankName = bankName,
-                            installmentAmount = installmentAmount,
-                            startMillis = startMillis,
-                            accountId = accountId
-                        )
-                    )
-                    installments = repository.getInstallments()
-                    showInstallmentDialog = false
+            onSave = { item ->
+                val result = repository.createNewInstallment(item)
+                if (result == NewFinanceWriteResult.APPLIED) {
+                    // A refresh failure must not turn a committed insert into
+                    // a false failure or invite a duplicate save.
+                    runCatching { installments = repository.getInstallments() }
                 }
+                result
             }
         )
     }
@@ -1903,38 +2019,23 @@ private fun DebtDialog(
     }
 }
 
+private data class DongiDraftMember(val id: String, val name: String, val paidText: String = "", val settled: Boolean = false)
+private data class DongiFingerprint(val members: List<DongiMember>, val ownId: String, val index: Int, val accountId: String)
+private data class DongiUiReview(val fingerprint: DongiFingerprint, val request: ReviewedDongiShare, val accountName: String)
+
 private val InstallmentSheetDark = Color(0xFF1E1438)
 private val InstallmentSheetCard = Color(0xFF2A2150)
 private val InstallmentSheetBorder = Color(0xFF3D3368)
 private val InstallmentSheetMuted = Color(0xFFB3ACD6)
 private val InstallmentSheetPurple = Color(0xFFA855F7)
 
-/** فقط ارقام لاتین، فارسی و عربی می‌مانند. */
-private fun String.filterInstallmentDigits(): String = filter { char ->
-    char.isDigit() || char in "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩"
-}
-
-/**
- * ورق «قسط جدید»، عین فرم پرگار: عنوان و مبلغ هر قسط و تعداد کل و تاریخ
- * شروع اجباری، نام بانک و تعداد پرداخت‌شده اختیاری، دکمه‌های انصراف و
- * ذخیره قسط. نشان «کیپد فارسی» فقط برچسب است؛ فیلد مبلغ از پیش ارقام
- * فارسی و عربی را هم می‌پذیرد. انتخاب حساب برای تراکنش پرداخت نگه داشته
- * شده است (فرم پرگار حسابی نشان نمی‌دهد).
- */
+/** New installment creation: visible raw input, exact checked arithmetic and one confirmed insert. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun InstallmentSheet(
     accounts: List<AccountEntity>,
     onDismiss: () -> Unit,
-    onSave: (
-        title: String,
-        bankName: String?,
-        installmentAmount: Long,
-        totalCount: Int,
-        paidCount: Int,
-        startMillis: Long,
-        accountId: String
-    ) -> Unit
+    onSave: suspend (InstallmentEntity) -> NewFinanceWriteResult
 ) {
     var title by remember { mutableStateOf("") }
     var bankName by remember { mutableStateOf("") }
@@ -1944,12 +2045,15 @@ private fun InstallmentSheet(
     var startMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var selectedAccount by remember { mutableStateOf(accounts.firstOrNull()?.id ?: "main") }
     var validation by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    val requestId = remember { UUID.randomUUID().toString() }
+    val saveScope = rememberCoroutineScope()
     var showDatePicker by remember { mutableStateOf(false) }
     val datePickerState = rememberDatePickerState(initialSelectedDateMillis = startMillis)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState,
         containerColor = InstallmentSheetDark
     ) {
@@ -1968,7 +2072,7 @@ private fun InstallmentSheet(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = Color.White
                     )
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = onDismiss, enabled = !saving) {
                         Icon(Icons.Default.Close, contentDescription = "بستن", tint = Color.White)
                     }
                 }
@@ -1980,7 +2084,7 @@ private fun InstallmentSheet(
                     numeric = false,
                     placeholder = "عنوان قسط (مثلا وام مسکن)",
                     value = title,
-                    onValueChange = { title = it }
+                    onValueChange = { title = it }, enabled = !saving
                 )
             }
             item {
@@ -1990,7 +2094,7 @@ private fun InstallmentSheet(
                     numeric = false,
                     placeholder = null,
                     value = bankName,
-                    onValueChange = { bankName = it }
+                    onValueChange = { bankName = it }, enabled = !saving
                 )
             }
             item {
@@ -2000,7 +2104,7 @@ private fun InstallmentSheet(
                     numeric = true,
                     placeholder = null,
                     value = amountText,
-                    onValueChange = { amountText = it.filterInstallmentDigits() }
+                    onValueChange = { amountText = it }, enabled = !saving
                 )
             }
             item {
@@ -2011,7 +2115,7 @@ private fun InstallmentSheet(
                         numeric = false,
                         placeholder = null,
                         value = totalText,
-                        onValueChange = { totalText = it.filterInstallmentDigits() },
+                        onValueChange = { totalText = it }, enabled = !saving, digitsInput = true,
                         modifier = Modifier.weight(1f)
                     )
                     InstallmentSheetField(
@@ -2020,7 +2124,7 @@ private fun InstallmentSheet(
                         numeric = false,
                         placeholder = null,
                         value = paidText,
-                        onValueChange = { paidText = it.filterInstallmentDigits() },
+                        onValueChange = { paidText = it }, enabled = !saving, digitsInput = true,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -2040,6 +2144,7 @@ private fun InstallmentSheet(
                     }
                     Button(
                         onClick = { showDatePicker = true },
+                        enabled = !saving,
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = InstallmentSheetCard,
@@ -2077,6 +2182,7 @@ private fun InstallmentSheet(
                                 FilterChip(
                                     selected = selectedAccount == account.id,
                                     onClick = { selectedAccount = account.id },
+                                    enabled = !saving,
                                     label = { Text(account.name) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         containerColor = InstallmentSheetCard,
@@ -2090,6 +2196,10 @@ private fun InstallmentSheet(
                     }
                 }
             }
+            val previewTotal = parseWholeToman(amountText)?.let { amount ->
+                parseWholeCount(totalText)?.let { count -> exactInstallmentTotal(amount, count) }
+            }
+            if (previewTotal != null) item { Text("جمع کل اقساط: ${money(previewTotal)}", color = Color.White) }
             if (validation.isNotEmpty()) {
                 item {
                     Text(validation, color = MaterialTheme.colorScheme.error)
@@ -2099,6 +2209,7 @@ private fun InstallmentSheet(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = onDismiss,
+                        enabled = !saving,
                         modifier = Modifier.weight(1f),
                         border = BorderStroke(1.dp, InstallmentSheetBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
@@ -2106,35 +2217,39 @@ private fun InstallmentSheet(
                         Text("انصراف")
                     }
                     Button(
-                        onClick = {
-                            val parsedAmount = normalizeDigits(amountText).toLongOrNull()
-                            val parsedTotal = normalizeDigits(totalText).toIntOrNull()
-                            val parsedPaid = if (paidText.isBlank()) {
-                                0
-                            } else {
-                                normalizeDigits(paidText).toIntOrNull()
-                            }
+                        enabled = !saving,
+                        onClick = save@{
+                            if (saving) return@save
+                            val parsedAmount = parseWholeToman(amountText)
+                            val parsedTotal = parseWholeCount(totalText)
+                            val parsedPaid = parseWholeCount(paidText, emptyMeansZero = true)
+                            val total = if (parsedAmount != null && parsedTotal != null)
+                                exactInstallmentTotal(parsedAmount, parsedTotal) else null
                             val error = when {
                                 title.isBlank() -> "عنوان قسط را وارد کنید."
-                                parsedAmount == null || parsedAmount <= 0 -> "مبلغ هر قسط معتبر نیست."
+                                parsedAmount == null || parsedAmount <= 0L -> "مبلغ هر قسط معتبر نیست."
                                 parsedTotal == null || parsedTotal <= 0 -> "تعداد کل اقساط معتبر نیست."
-                                parsedPaid == null || parsedPaid < 0 || parsedPaid > (parsedTotal ?: 0) ->
-                                    "تعداد پرداخت‌شده معتبر نیست."
+                                parsedPaid == null || parsedPaid < 0 || parsedPaid > (parsedTotal ?: 0) -> "تعداد پرداخت‌شده معتبر نیست."
+                                total == null -> "جمع کل اقساط از محدوده مبلغ معتبر خارج است."
+                                accounts.none { it.id == selectedAccount } -> "حساب پرداخت معتبر نیست."
                                 else -> ""
                             }
                             validation = error
-                            if (error.isEmpty() && parsedAmount != null &&
-                                parsedTotal != null && parsedPaid != null
-                            ) {
-                                onSave(
-                                    title.trim(),
-                                    bankName.trim().ifBlank { null },
-                                    parsedAmount,
-                                    parsedTotal,
-                                    parsedPaid,
-                                    startMillis,
-                                    selectedAccount
-                                )
+                            if (error.isEmpty() && parsedAmount != null && parsedTotal != null &&
+                                parsedPaid != null && total != null) {
+                                val item = InstallmentEntity(requestId, title.trim(), total, parsedTotal,
+                                    parsedPaid, bankName.trim().ifBlank { null }, parsedAmount, startMillis, selectedAccount)
+                                saving = true
+                                saveScope.launch {
+                                    try {
+                                        when (onSave(item)) {
+                                            NewFinanceWriteResult.APPLIED -> onDismiss()
+                                            NewFinanceWriteResult.INVALID -> validation = "اطلاعات قسط یا حساب دیگر معتبر نیست؛ قسط ثبت نشد."
+                                            NewFinanceWriteResult.STALE -> validation = "این شناسه قسط قبلاً ثبت شده؛ قسط جدیدی ایجاد نشد."
+                                            NewFinanceWriteResult.FAILED -> validation = "ثبت قسط ناموفق بود؛ دوباره بررسی کنید."
+                                        }
+                                    } finally { saving = false }
+                                }
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -2178,7 +2293,9 @@ private fun InstallmentSheetField(
     placeholder: String?,
     value: String,
     onValueChange: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    digitsInput: Boolean = numeric
 ) {
     Column(
         modifier = modifier,
@@ -2199,7 +2316,9 @@ private fun InstallmentSheetField(
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+            enabled = enabled,
+            keyboardOptions = KeyboardOptions(keyboardType = if (digitsInput) KeyboardType.Number else KeyboardType.Text),
             singleLine = true,
             placeholder = placeholder?.let { { Text(it, color = InstallmentSheetMuted) } },
             suffix = if (numeric) {
