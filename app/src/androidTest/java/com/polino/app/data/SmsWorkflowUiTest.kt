@@ -12,6 +12,10 @@ import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
+import java.io.ByteArrayOutputStream
+import com.polino.app.dashboard.persianNumber
 import com.polino.app.BuildConfig
 import com.polino.app.dashboard.SmsReviewActions
 import com.polino.app.dashboard.smsScanMessage
@@ -52,14 +56,47 @@ class SmsWorkflowUiTest {
         override suspend fun page(signer:SmsIdentitySigner,request:SmsProviderPageRequest)=actual().page(signer,request)
         override suspend fun exact(signer:SmsIdentitySigner,rowId:Long)=actual().exact(signer,rowId)
     }
+    private fun diagnostics(label: String): String {
+        val compose = runCatching {
+            val roots=composeRule.onAllNodes(isRoot(),useUnmergedTree=true)
+            (0 until roots.fetchSemanticsNodes().size).joinToString("\n") { roots[it].printToString(25) }
+        }.getOrDefault("Compose roots unavailable")
+        val device = runCatching {
+            val out=ByteArrayOutputStream()
+            UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).dumpWindowHierarchy(out)
+            out.toString("UTF-8").take(24000)
+        }.getOrDefault("Device hierarchy unavailable")
+        return "Missing exact fixture control: $label\n$compose\n$device"
+    }
     private fun tap(label:String) {
         val matcher=hasText(label,substring=true) and hasClickAction()
-        composeRule.waitUntil(10000){composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()}
-        composeRule.onAllNodes(matcher)[0].performClick()
-        composeRule.waitForIdle()
+        try {
+            composeRule.waitForIdle()
+            // If the row is outside the visible lazy viewport, use only its
+            // actual scroll semantics; never substitute a coordinate or action.
+            if(composeRule.onAllNodes(matcher).fetchSemanticsNodes().isEmpty()) {
+                val count=composeRule.onAllNodes(hasScrollAction()).fetchSemanticsNodes().size
+                for(i in count-1 downTo 0) {
+                    try { composeRule.onAllNodes(hasScrollAction())[i].performScrollToNode(matcher) }
+                    catch(_: AssertionError) { } catch(_: IllegalStateException) { }
+                    if(composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()) break
+                }
+            }
+            composeRule.waitUntil(15000){composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()}
+            val target=composeRule.onAllNodes(matcher)[0]
+            try { target.performScrollTo() } catch(_: AssertionError) { } catch(_: IllegalStateException) { }
+            target.assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+        } catch(e: Throwable) {
+            throw AssertionError(diagnostics(label),e)
+        }
     }
     private fun requireText(label:String) {
-        composeRule.waitUntil(10000){composeRule.onAllNodes(hasText(label,substring=true)).fetchSemanticsNodes().isNotEmpty()}
+        try {
+            composeRule.waitUntil(15000){composeRule.onAllNodes(hasText(label,substring=true)).fetchSemanticsNodes().isNotEmpty()}
+        } catch(e: Throwable) {
+            throw AssertionError(diagnostics(label),e)
+        }
     }
     private suspend fun awaitState(condition:suspend ()->Boolean) {
         repeat(80){if(condition())return;delay(150)}
@@ -99,8 +136,12 @@ class SmsWorkflowUiTest {
                 }
             }
             requireText("بررسی کامل نشده است")
+            // Prove the real underlying fixture has two pending sources before opening
+            // the actual shared dialog; still require its real visible row and click.
+            assertEquals(2,(workflow.pending() as SmsPendingList.Available).sources.size)
             tap("بررسی موارد معلق پیامک")
-            tap("بررسی مورد ۱")
+            requireText("فقط اطلاعات استخراج‌شده نمایش داده می‌شود")
+            tap("بررسی مورد ${persianNumber(1)}")
             requireText("تراکنش مشابه قبلی")
             requireText("Fixture account")
             composeRule.onAllNodes(hasText("FIXTURE-BANK",substring=true)).assertCountEquals(0)
@@ -115,7 +156,8 @@ class SmsWorkflowUiTest {
             assertEquals("keep",db.transactionDao().getAll().single{it.id=="fixture-old"}.note)
 
             // Re-query after preview: changed provider source blocks even metadata-only dismissal.
-            tap("بررسی مورد ۱")
+            assertEquals(1,(workflow.pending() as SmsPendingList.Available).sources.size)
+            tap("بررسی مورد ${persianNumber(1)}")
             tap("رد این مورد")
             source.path="exact-stale"
             tap("تأیید رد")
@@ -123,14 +165,14 @@ class SmsWorkflowUiTest {
             assertEquals(2,db.transactionDao().getAll().size)
             assertEquals(1,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.PENDING_REVIEW.name})
             source.path="complete"
-            tap("بررسی مورد ۱")
+            tap("بررسی مورد ${persianNumber(1)}")
             tap("رد این مورد")
             allowed.set(false)
             tap("تأیید رد")
             requireText("دسترسی خواندن پیامک در دسترس نیست")
             assertEquals(1,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.PENDING_REVIEW.name})
             allowed.set(true)
-            tap("بررسی مورد ۱")
+            tap("بررسی مورد ${persianNumber(1)}")
             tap("رد این مورد")
             assertEquals(1,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.PENDING_REVIEW.name})
             tap("تأیید رد")

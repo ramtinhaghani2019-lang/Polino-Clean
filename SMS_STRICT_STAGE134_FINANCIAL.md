@@ -59,3 +59,14 @@ checks nonrepresentable record disabled, no raw content displayed, explicit
 dismiss confirmation. Test-only disposable aliases/DB/provider; no production
 key, actual user SMS or protected Android broadcast/permission changes. All
 prior tests and strict exact XML/API evidence gate retained.
+
+
+R02 QA-only: R01 API35 SmsWorkflowUiTest attempt1 failed before tests on Gradle
+compose plugin resolution (zero XML). Same-SHA attempt2 ran both methods; address
+discovery passed, actual shared dialog timed out at line103 locating the first
+pending row after opening (ComposeTimeoutException, no app crash/ANR evidence;
+cause unproven). R02 adds exact underlying fixture pending readiness checks,
+requires the actual dialog explanation, uses the same localized index label,
+real scroll/click semantics with bounded readiness, and dumps actual Compose
+roots/device hierarchy on timeout. No product file change, no skipped assertion,
+no fake tap, no permissions/settings change. Full matrix rerun.
