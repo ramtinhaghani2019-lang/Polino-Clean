@@ -77,6 +77,27 @@ class TransactionEditCopySafetyAndroidTest {
         }.getOrDefault("Device hierarchy unavailable")
         return "Actual control unavailable: $label\n$tree\n$hierarchy"
     }
+    private fun revealActualCopyOnceIfClipped(node:SemanticsNodeInteraction) {
+        val copy=node.fetchSemanticsNode()
+        assertTrue("Actual clipped control must be exact Copy",
+            copy.config.getOrNull(SemanticsProperties.Text)?.any{it.text=="تکثیر این تراکنش"}==true)
+        val scroll=SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollBy) and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and hasAnyAncestor(isDialog())
+        val containers=composeRule.onAllNodes(scroll,useUnmergedTree=true).fetchSemanticsNodes()
+        assertEquals("Unique live transaction dialog vertical scroll container",1,containers.size)
+        val live=containers.single()
+        val axis=live.config[SemanticsProperties.VerticalScrollAxisRange]
+        val before=axis.value()
+        val max=axis.maxValue()
+        val remaining=max-before
+        assertTrue("Actual bounded positive remaining dialog scroll",!axis.reverseScrolling&&remaining.isFinite()&&remaining>0f&&remaining<=2000f)
+        marker("actual clipped Copy one dialog scroll id=${live.id} range=$before/$max bounds=${copy.boundsInRoot}")
+        composeRule.onNode(scroll,useUnmergedTree=true).assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.ScrollBy){action->assertTrue("Actual dialog scroll action",action(0f,remaining))}
+        composeRule.waitForIdle()
+        node.assertIsDisplayed()
+        marker("actual Copy displayed after one scoped dialog scroll")
+    }
     private fun locate(matcher:SemanticsMatcher,label:String):SemanticsNodeInteraction {
         try {
             composeRule.waitForIdle()
@@ -94,7 +115,9 @@ class TransactionEditCopySafetyAndroidTest {
             composeRule.waitUntil(15000){composeRule.onAllNodes(matcher).fetchSemanticsNodes().size==1}
             val node=composeRule.onNode(matcher).assertExists()
             if(runCatching{node.assertIsDisplayed()}.isFailure) {
-                try{node.performScrollTo()}catch(_:AssertionError){}catch(_:IllegalStateException){}
+                val exactCopy=node.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text)?.any{it.text=="تکثیر این تراکنش"}==true
+                if(exactCopy)revealActualCopyOnceIfClipped(node)
+                else try{node.performScrollTo()}catch(_:AssertionError){}catch(_:IllegalStateException){}
             }
             return node.assertIsDisplayed()
         }catch(e:Throwable){throw AssertionError(diagnostics(label),e)}
