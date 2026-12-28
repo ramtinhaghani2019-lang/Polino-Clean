@@ -118,6 +118,7 @@ import com.polino.app.data.TransactionRepository
 import com.polino.app.data.ManualEntryChoices
 import com.polino.app.data.ReviewedTransactionKind
 import com.polino.app.data.ReviewedTransactionStatus
+import com.polino.app.data.ReviewedTransactionDeleteStatus
 import com.polino.app.data.ReviewedTransactionWrite
 import com.polino.app.data.parseManualEntryAmount
 import com.polino.app.data.isManualCategoryAvailable
@@ -803,19 +804,21 @@ fun FinanceDashboard(
                 result
             },
             onDelete = { target ->
-                val ok = runCatching {
-                    repository.delete(target.id)
-                    transactions = repository.getAll()
-                }.isSuccess
-                if (ok) {
-                    showDialog = false
-                    editing = null
-                } else {
-                    error = "حذف اطلاعات ناموفق بود. دوباره تلاش کنید."
-                    showDialog = false
-                    editing = null
+                val result=repository.deleteReviewedTransaction(target)
+                if(result==ReviewedTransactionDeleteStatus.APPLIED) {
+                    // The transaction already committed. Publish local removal
+                    // and dismiss first; later refresh cannot turn it into failure.
+                    transactions=transactions.filterNot{it.id==target.id}
+                    showDialog=false
+                    editing=null
+                    error=""
+                    homeScope.launch {
+                        try { transactions=repository.getAll() }
+                        catch(c:CancellationException){throw c}
+                        catch(_:Exception){error="تراکنش حذف شد؛ تازه‌سازی فهرست ناموفق بود."}
+                    }
                 }
-                ok
+                result
             }
         )
     }
@@ -888,6 +891,7 @@ private fun TransactionRow(
 fun TransactionsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val repository = remember { TransactionRepository(context) }
+    val historyScope=rememberCoroutineScope()
     var transactions by remember { mutableStateOf<List<MoneyTransaction>>(emptyList()) }
     var accounts by remember { mutableStateOf<List<AccountEntity>>(emptyList()) }
     var categories by remember { mutableStateOf<List<CategoryEntity>>(emptyList()) }
@@ -1076,19 +1080,21 @@ fun TransactionsScreen(onBack: () -> Unit) {
                 result
             },
             onDelete = { target ->
-                val ok = runCatching {
-                    repository.delete(target.id)
-                    transactions = repository.getAll()
-                }.isSuccess
-                if (ok) {
-                    showDialog = false
-                    editing = null
-                } else {
-                    error = "حذف اطلاعات ناموفق بود. دوباره تلاش کنید."
-                    showDialog = false
-                    editing = null
+                val result=repository.deleteReviewedTransaction(target)
+                if(result==ReviewedTransactionDeleteStatus.APPLIED) {
+                    // The transaction already committed. Publish local removal
+                    // and dismiss first; later refresh cannot turn it into failure.
+                    transactions=transactions.filterNot{it.id==target.id}
+                    showDialog=false
+                    editing=null
+                    error=""
+                    historyScope.launch {
+                        try { transactions=repository.getAll() }
+                        catch(c:CancellationException){throw c}
+                        catch(_:Exception){error="تراکنش حذف شد؛ تازه‌سازی فهرست ناموفق بود."}
+                    }
                 }
-                ok
+                result
             }
         )
     }
@@ -1284,7 +1290,7 @@ private fun TransactionDialog(
     onReadChoices:suspend ()->ManualEntryChoices,
     onDismiss:()->Unit,
     onWrite:suspend (ReviewedTransactionWrite)->ReviewedTransactionStatus,
-    onDelete:suspend (MoneyTransaction)->Boolean
+    onDelete:suspend (MoneyTransaction)->ReviewedTransactionDeleteStatus
 ) {
     var title by remember { mutableStateOf(initial?.title?:"") }
     var amount by remember { mutableStateOf(initial?.amount?.toString()?:"") }
@@ -1410,13 +1416,31 @@ private fun TransactionDialog(
             shape=RoundedCornerShape(28.dp),
             containerColor=if(MaterialTheme.colorScheme.background.luminance()<0.5f)Color(0xFF1E1438)else MaterialTheme.colorScheme.surface,
             title={Text("حذف تراکنش",fontWeight=FontWeight.Bold)},
-            text={Text("«${initial.title}» حذف شود؟ این کار قابل بازگشت نیست.")},
+            text={
+                Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Text("«${initial.title}» حذف شود؟ این کار قابل بازگشت نیست.")
+                    Text("مبلغ ثبت‌شده: ${money(initial.amount)}",fontWeight=FontWeight.Bold)
+                    if(title!=initial.title||amount!=initial.amount.toString()||note!=initial.note.orEmpty()||store!=initial.store.orEmpty()||
+                        isIncome!=initial.income||dateMillis!=initial.dateMillis||reviewedAccount?.id!=initial.accountId||reviewedCategory?.name!=initial.category){
+                        Text("حذف مربوط به تراکنش اصلی است؛ تغییرات ذخیره‌نشده ثبت نمی‌شوند.")
+                    }
+                }
+            },
             confirmButton={
                 TextButton(onClick={
                     if(saving||sourceStale)return@TextButton
                     showDeleteConfirm=false
                     saving=true
-                    scope.launch { try{onDelete(initial)}finally{saving=false} }
+                    validation=""
+                    scope.launch {
+                        try {
+                            val result=onDelete(initial)
+                            if(result!=ReviewedTransactionDeleteStatus.APPLIED){
+                                validation=result.message
+                                if(result==ReviewedTransactionDeleteStatus.SOURCE_STALE)sourceStale=true
+                            }
+                        } finally { saving=false }
+                    }
                 },enabled=editable){Text("حذف",color=MaterialTheme.colorScheme.error)}
             },
             dismissButton={TextButton(onClick={showDeleteConfirm=false},enabled=!saving){Text("انصراف")}}

@@ -17,6 +17,7 @@ import androidx.test.uiautomator.UiDevice
 import com.polino.app.BuildConfig
 import com.polino.app.MainActivity
 import com.polino.app.dashboard.JalaliDate
+import com.polino.app.dashboard.money
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -142,11 +143,11 @@ abstract class TransactionReviewedDeleteSafetyFixture {
         }
         marker("actual reviewed raw title/amount/note/store exact id=${row.id} amount=${row.amount}")
     }
-    private fun openDelete(row:TransactionEntity) {
+    private fun revealEditorAction(label:String,clickRequired:Boolean):SemanticsNodeInteraction {
         requireText("ویرایش تراکنش")
-        val m=hasText("حذف این تراکنش") and hasClickAction()
+        val m=if(clickRequired)hasText(label) and hasClickAction() else hasText(label)
         val current=composeRule.onAllNodes(m).fetchSemanticsNodes()
-        assertTrue("Actual Delete control cannot be ambiguous",current.size<=1)
+        assertTrue("Actual editor control cannot be ambiguous: $label",current.size<=1)
         if(current.size==0||runCatching{composeRule.onNode(m).assertIsDisplayed()}.isFailure) {
             val scroll=SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollBy) and
                 SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and hasAnyAncestor(isDialog())
@@ -156,18 +157,33 @@ abstract class TransactionReviewedDeleteSafetyFixture {
             val axis=live.config[SemanticsProperties.VerticalScrollAxisRange]
             val before=axis.value();val max=axis.maxValue();val remaining=max-before
             assertTrue("Bounded positive actual dialog scroll",!axis.reverseScrolling&&remaining.isFinite()&&remaining>0f&&remaining<=2000f)
-            marker("actual Delete scoped reveal id=${live.id} range=$before/$max priorComposed=${current.size}")
+            marker("actual $label scoped reveal id=${live.id} range=$before/$max priorComposed=${current.size}")
             composeRule.onNode(scroll,useUnmergedTree=true).assertIsDisplayed()
                 .performSemanticsAction(SemanticsActions.ScrollBy){action->assertTrue("Actual editor scroll",action(0f,remaining))}
-            composeRule.waitForIdle()
+            composeRule.waitUntil(15000){
+                composeRule.onAllNodes(m).fetchSemanticsNodes().size==1&&
+                    runCatching{composeRule.onNode(m).assertIsDisplayed()}.isSuccess
+            }
         }
-        composeRule.onNode(m).assertIsDisplayed().assertIsEnabled().performClick();composeRule.waitForIdle()
+        return composeRule.onNode(m).assertIsDisplayed()
+    }
+    private fun openDelete(row:TransactionEntity) {
+        revealEditorAction("حذف این تراکنش",true).assertIsEnabled().performClick();composeRule.waitForIdle()
         verifyConfirm(row)
+    }
+    private fun verifyStaleEditor(row:TransactionEntity) {
+        requireText(ReviewedTransactionStatus.SOURCE_STALE.message)
+        observeRaw(row)
+        locate(hasText("ذخیره"),"actual stale Save").assertIsNotEnabled()
+        revealEditorAction("حذف این تراکنش",false).assertIsNotEnabled()
+        revealEditorAction("تکثیر این تراکنش",false).assertIsNotEnabled()
+        marker("actual stale editor raw preserved and Save/Copy/Delete disabled; no automatic retry")
     }
     private fun verifyConfirm(row:TransactionEntity) {
         locate(hasText("حذف تراکنش"),"actual separate delete confirmation")
         locate(hasText("«${row.title}» حذف شود؟ این کار قابل بازگشت نیست.") and modalFor("حذف تراکنش"),
             "actual immutable old reviewed confirmation title")
+        locate(hasText("مبلغ ثبت‌شده: ${money(row.amount)}") and modalFor("حذف تراکنش"),"actual immutable old reviewed confirmation amount")
         locate(hasText("حذف") and hasClickAction() and modalFor("حذف تراکنش"),"actual separate confirm").assertIsEnabled()
         marker("actual separate confirmation still shows reviewed old title id=${row.id} title=${row.title}")
     }
@@ -236,6 +252,10 @@ abstract class TransactionReviewedDeleteSafetyFixture {
                         without(authoritative,old.id),without(after,old.id))
                     marker("actual $route stale reviewed deletion authoritative9001 durable=${current?.amount}; newer raw exact=${current==newer}; V4 exact=${after==authoritative}; dismissed=$dismissed")
                     if(after!=authoritative||dismissed)defects.add("Stale reviewed ${if(afterConfirmOpened)"confirmation" else "editor"} removed newer row or silently dismissed")
+                    else {
+                        verifyStaleEditor(old)
+                        assertEquals(authoritative,repository.captureManualBackupV4(budgets))
+                    }
                 }
             }
             ActivityScenario.launch(MainActivity::class.java).use {
@@ -262,9 +282,80 @@ abstract class TransactionReviewedDeleteSafetyFixture {
                 assertEquals(authoritative,after)
                 marker("actual $route independently missing source remains absent; V4 unchanged; editor silently dismissed=$dismissed")
                 if(dismissed)defects.add("Independently missing source silently treated as successful delete")
+                else {
+                    verifyStaleEditor(missing)
+                    assertEquals(authoritative,repository.captureManualBackupV4(budgets))
+                }
             }
             assertTrue("$route actual reviewed transaction deletion safety: ${defects.joinToString("; ")}",defects.isEmpty())
         }finally{db.close()}
+    }
+    protected suspend fun physical() {
+        val context=ctx();val first=openDb(context);val second=openDb(context)
+        val repository=TransactionRepository(context);val budgets=BudgetRepository(context)
+        val trigger="fixture_reviewed_transaction_delete_abort"
+        try {
+            requireFresh(first,budgets)
+            seed(first)
+            budgets.setBudget(JalaliDate.currentJalaliYearMonth(),category.name,4321L)
+            val baseline=repository.captureManualBackupV4(budgets);assertValid(baseline)
+            assertEquals(2,first.smsProvenanceDao().all().size)
+            val expected=source.toDomain()
+            // Full immutable row comparison including raw optional fields.
+            val newer=source.copy(title="Fixture newer physical title",amount=9001L,note="raw newer note",store="raw newer store")
+            first.transactionDao().upsert(newer)
+            val updated=repository.captureManualBackupV4(budgets);assertEquals(replace(baseline,newer),updated)
+            assertEquals(ReviewedTransactionDeleteStatus.SOURCE_STALE,applyReviewedTransactionDelete(second,expected))
+            assertEquals(updated,repository.captureManualBackupV4(budgets))
+            first.transactionDao().deleteById(source.id)
+            val missingState=repository.captureManualBackupV4(budgets)
+            assertEquals(without(baseline,source.id),missingState);assertValid(missingState)
+            assertEquals(ReviewedTransactionDeleteStatus.SOURCE_STALE,applyReviewedTransactionDelete(second,expected))
+            assertEquals(missingState,repository.captureManualBackupV4(budgets))
+            first.transactionDao().insertPayment(source)
+            assertEquals(baseline,repository.captureManualBackupV4(budgets))
+            // A late failure after the delete and a dependent synthetic update
+            // must roll both changes back, through a different real handle.
+            first.openHelper.writableDatabase.execSQL("CREATE TRIGGER $trigger AFTER DELETE ON transactions WHEN OLD.id='${source.id}' BEGIN UPDATE transactions SET note='late synthetic mutation' WHERE id='${sentinel.id}'; SELECT RAISE(ABORT,'synthetic reviewed delete late failure'); END")
+            try {
+                assertEquals(ReviewedTransactionDeleteStatus.FAILED,applyReviewedTransactionDelete(second,expected))
+                assertEquals(baseline,repository.captureManualBackupV4(budgets))
+            }finally{first.openHelper.writableDatabase.execSQL("DROP TRIGGER $trigger")}
+            assertEquals(ReviewedTransactionDeleteStatus.APPLIED,applyReviewedTransactionDelete(first,expected))
+            assertEquals(missingState,repository.captureManualBackupV4(budgets))
+            assertEquals(ReviewedTransactionDeleteStatus.SOURCE_STALE,applyReviewedTransactionDelete(second,expected))
+            assertEquals(missingState,repository.captureManualBackupV4(budgets))
+            first.transactionDao().insertPayment(source)
+            marker("physical changed/absent/duplicate reviewed delete and late-trigger rollback exact V4")
+            var deletesWon=0;var editsWon=0
+            repeat(8){attempt->
+                val edit=ReviewedTransactionWrite(ReviewedTransactionKind.EDIT,expected,
+                    expected.copy(title="Fixture concurrent edit $attempt",amount=6789L,note="race raw note",store="race raw store"),sourceAccount,category)
+                val start=CompletableDeferred<Unit>()
+                val outcomes=coroutineScope {
+                    val deletion=async(Dispatchers.IO){start.await();applyReviewedTransactionDelete(first,expected)}
+                    val modification=async(Dispatchers.IO){start.await();applyReviewedTransactionWrite(second,edit)}
+                    start.complete(Unit);deletion.await() to modification.await()
+                }
+                val after=repository.captureManualBackupV4(budgets);assertValid(after)
+                if(outcomes.first==ReviewedTransactionDeleteStatus.APPLIED){
+                    assertEquals(ReviewedTransactionStatus.SOURCE_STALE,outcomes.second)
+                    assertEquals(without(baseline,source.id),after);deletesWon++
+                    first.transactionDao().insertPayment(source)
+                }else {
+                    assertEquals(ReviewedTransactionDeleteStatus.SOURCE_STALE,outcomes.first)
+                    assertEquals(ReviewedTransactionStatus.APPLIED,outcomes.second)
+                    assertEquals(replace(baseline,edit.proposed.toEntity()),after);editsWon++
+                    first.transactionDao().upsert(source)
+                }
+                assertEquals(baseline,repository.captureManualBackupV4(budgets))
+            }
+            assertEquals(8,deletesWon+editsWon)
+            marker("physical eight independent delete-vs-reviewed-edit races deleteWins=$deletesWon editWins=$editsWon; exact one winner, unrelated budget/provenance unchanged")
+        }finally{
+            first.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS $trigger")
+            first.close();second.close()
+        }
     }
 }
 
@@ -278,4 +369,9 @@ class HomeReviewedTransactionDeleteAndroidTest:TransactionReviewedDeleteSafetyFi
 @RunWith(AndroidJUnit4::class)
 class HistoryReviewedTransactionDeleteAndroidTest:TransactionReviewedDeleteSafetyFixture() {
     @Test fun actualHistoryReviewedTransactionDeletePreservesIndependentNewerRow()=runBlocking{audit(true)}
+}
+
+@RunWith(AndroidJUnit4::class)
+class PhysicalReviewedTransactionDeleteAndroidTest:TransactionReviewedDeleteSafetyFixture() {
+    @Test fun physicalReviewedTransactionDeleteRejectsStaleRollbackAndConcurrentEdit()=runBlocking{physical()}
 }

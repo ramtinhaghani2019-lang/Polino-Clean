@@ -141,6 +141,10 @@ internal class TransactionRepository(context: Context) {
         dao.deleteById(id)
     }
 
+    /** Home/History immutable reviewed deletion; legacy callers retain their existing route. */
+    suspend fun deleteReviewedTransaction(expected:MoneyTransaction):ReviewedTransactionDeleteStatus =
+        applyReviewedTransactionDelete(database,expected)
+
     /** حساب‌ها؛ اگر جدول خالی باشد حساب «اصلی» ساخته می‌شود. */
     suspend fun getAccounts(): List<AccountEntity> {
         val existing = accountDao.getAll()
