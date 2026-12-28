@@ -11,6 +11,10 @@ import xml.etree.ElementTree as ET
 # both API26 and API35, plus reviewed isolated Stage133A/B/C1/C2/134 methods.
 # A new/renamed test requires explicit review here too.
 EXPECTED = {
+    "BudgetRawAmountAndroidTest": (
+        "actualReportsBudgetRejectsMalformedRawAndPreservesExistingOrNewRows",
+        "actualSmartBudgetRejectsMalformedRawAndPreservesExistingOrNewRows",
+    ),
     "FinancialRawAmountAndroidTest": (
         "actualTransactionEditRejectsMalformedRawAmountsAndPreservesLedger",
         "actualGoalCreateRejectsNegativeDecimalAndPreservesOptionalBlankControl",
