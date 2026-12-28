@@ -298,7 +298,15 @@ class ManualEntrySafetyAndroidTest {
                 // disposable account so the valid previously saved row is not orphaned.
                 open()
                 setDetails()
+                // The expanded fields plus Save reveal can leave the actual account
+                // chip below the viewport. Navigate through the real optional header,
+                // select only the displayed account, and re-check every preserved raw value.
+                tap("اطلاعات تکمیلی (تاریخ، بابت، فروشگاه)")
+                marker("deleted-account case actual optional details collapsed")
                 tap("Fixture Stale Account")
+                tap("اطلاعات تکمیلی (تاریخ، بابت، فروشگاه)")
+                marker("deleted-account case actual optional details reopened; verify exact preserved raw values")
+                verifyDetails()
                 db.accountDao().deleteById(staleAccount)
                 val beforeStale=repository.getAll()
                 tap(save)
