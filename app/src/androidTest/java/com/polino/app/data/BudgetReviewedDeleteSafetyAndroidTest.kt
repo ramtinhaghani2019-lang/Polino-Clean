@@ -26,11 +26,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import java.util.UUID
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import java.util.UUID
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
