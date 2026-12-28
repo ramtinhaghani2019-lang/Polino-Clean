@@ -15,6 +15,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.StaleObjectException
 import com.polino.app.BuildConfig
 import com.polino.app.MainActivity
 import com.polino.app.dashboard.money
@@ -178,7 +179,21 @@ class ExactFinanceWriteAndroidTest {
             composeRule.waitForIdle()
             marker("tap description complete: $label")
         }
-        fun awaitExactEditable(label:String,value:String) {
+        fun observeIme(): String {
+            var unknown=false
+            for(pkg in listOf("com.google.android.inputmethod.latin","com.android.inputmethod.latin")) {
+                try {
+                    for(node in device.findObjects(By.pkg(pkg))) {
+                        try {
+                            val bounds=node.visibleBounds
+                            if(bounds.width()>0 && bounds.height()>0) return "VISIBLE"
+                        } catch(_:StaleObjectException) { unknown=true }
+                    }
+                } catch(_:StaleObjectException) { unknown=true }
+            }
+            return if(unknown) "UNKNOWN" else "ABSENT"
+        }
+        fun awaitExactEditable(label:String,value:String,allowImeRecovery:Boolean=false) {
             val matcher=hasContentDescription(label) and hasSetTextAction()
             var lastCount=-1
             var lastEditable:String?=null
@@ -206,7 +221,54 @@ class ExactFinanceWriteAndroidTest {
                         lastEditable==value && (lastInput==null || lastInput==value)
                     }
                 }
-                composeRule.waitUntil(12000){captureExact()}
+                // R01b observed a real accepted SetText followed by Gboard
+                // resizing the installment editor until that lazy field was
+                // no longer composed. Do not retry SetText; dismiss only a
+                // positively observed keyboard, then observe the same raw field.
+                val installmentFields=setOf("عنوان قسط","تعداد کل اقساط","مبلغ هر قسط (تومان)","پرداخت شده")
+                var missingWithIme=false
+                composeRule.waitUntil(12000) {
+                    if(captureExact()) true
+                    else {
+                        missingWithIme=allowImeRecovery && label in installmentFields &&
+                            lastCount==0 && observeIme()=="VISIBLE"
+                        missingWithIme
+                    }
+                }
+                if(missingWithIme) {
+                    var ime=observeIme()
+                    if(ime=="UNKNOWN") composeRule.waitUntil(5000) {
+                        ime=observeIme()
+                        ime!="UNKNOWN"
+                    }
+                    if(ime=="VISIBLE") {
+                        marker("actual edited field absent while IME visible; one observed Back: $label")
+                        val injected=device.pressKeyCode(android.view.KeyEvent.KEYCODE_BACK)
+                        composeRule.waitUntil(10000){observeIme()=="ABSENT"}
+                        assertTrue("Actual IME Back injection failed: $label",injected)
+                        marker("actual IME absent after one Back: $label")
+                    } else assertEquals("IME observation must be definite", "ABSENT",ime)
+                    composeRule.waitForIdle()
+                    // Scope recovery to the unique original installment editor,
+                    // not the underlying installment list or Management scroller.
+                    val editorMatcher=hasScrollAction() and hasAnyDescendant(hasText("قسط جدید")) and
+                        hasAnyDescendant(hasContentDescription("عنوان قسط") and hasSetTextAction())
+                    composeRule.waitUntil(12000) {
+                        composeRule.onAllNodes(editorMatcher).fetchSemanticsNodes().size==1
+                    }
+                    val editor=composeRule.onNode(editorMatcher).assertExists().assertIsDisplayed()
+                    if(composeRule.onAllNodes(matcher).fetchSemanticsNodes().isEmpty()) {
+                        marker("actual unique installment editor; reveal same edited field: $label")
+                        editor.performScrollToNode(matcher)
+                    }
+                    composeRule.waitUntil(12000){captureExact()}
+                    var afterIme=observeIme()
+                    if(afterIme=="UNKNOWN") composeRule.waitUntil(5000) {
+                        afterIme=observeIme()
+                        afterIme!="UNKNOWN"
+                    }
+                    assertEquals("No IME reappearance without another edit","ABSENT",afterIme)
+                }
                 // R04 on both APIs observed exact edited text while the same
                 // field was clipped after the viewport scrolled. Only in that
                 // proven condition, reveal that exact real node once, without
@@ -263,7 +325,7 @@ class ExactFinanceWriteAndroidTest {
             assertTrue("Actual displayed field was not edited: $label",invoked && accepted)
             // Synchronize on the actual observed text. One explicit reveal is
             // permitted only after exact content is already proven but clipped.
-            awaitExactEditable(label,value)
+            awaitExactEditable(label,value,allowImeRecovery=true)
         }
         fun rawVisible(label:String,value:String) {
             marker("raw field locate: $label")
