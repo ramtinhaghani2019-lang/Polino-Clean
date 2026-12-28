@@ -36,6 +36,9 @@ EXPECTED = {
         "physicalExactAggregateSnapshotsPreserveAllStoredRows",
         "actualReportsExactDisplayAndRealCsvXlsxPdfExports",
     ),
+    "ManualEntrySafetyAndroidTest": (
+        "actualQuickEntryRejectsUnselectedAndStaleReferencesAndRapidDoubleSave",
+    ),
     "ExactFinanceWriteAndroidTest": (
         "actualInstallmentAndDongiInputsReviewAndSingleLedgerSave",
         "physicalExactWritesRejectOverflowStaleDuplicateAndPreserveUnrelatedRows",
