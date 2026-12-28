@@ -7,7 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -176,6 +176,9 @@ class SmsWorkflowUiTest {
             throw AssertionError(diagnostics(label),e)
         }
     }
+    private fun marker(stage: String) { android.util.Log.i("PolinoSmsWorkflowFixture",stage) }
+    // Completion text is observed before physical polling, so v2 drives the
+    // real UI scheduler before any wall-clock Room-only polling.
     private suspend fun awaitState(condition:suspend ()->Boolean) {
         repeat(80){if(condition())return;delay(150)}
         fail("Disposable SMS workflow did not reach expected DB state")
@@ -228,6 +231,7 @@ class SmsWorkflowUiTest {
                 }
             }
             requireText("بررسی کامل نشده است")
+            marker("actual shared workflow initially incomplete")
             // Prove the real underlying fixture has two pending sources before opening
             // the actual shared dialog; still require its real visible row and click.
             assertEquals(2,(workflow.pending() as SmsPendingList.Available).sources.size)
@@ -268,6 +272,7 @@ class SmsWorkflowUiTest {
             }
             requireText("تراکنش مشابه قبلی")
             requireText("Fixture account")
+            marker("actual first pending row reviewed without refresh")
             composeRule.onAllNodes(hasText("FIXTURE-BANK",substring=true)).assertCountEquals(0)
             composeRule.onAllNodes(hasText("واریز 100 تومان",substring=true)).assertCountEquals(0)
             tap("ثبت جداگانه")
@@ -275,8 +280,9 @@ class SmsWorkflowUiTest {
             assertEquals(1,db.transactionDao().getAll().size)
             assertEquals(2,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.PENDING_REVIEW.name})
             tap("تأیید ثبت جداگانه")
-            awaitState{db.transactionDao().getAll().size==2}
             requireText("تراکنش جداگانه ثبت شد")
+            awaitState{db.transactionDao().getAll().size==2}
+            marker("actual separate confirmation visible; physical ledger count=2")
             assertEquals("keep",db.transactionDao().getAll().single{it.id=="fixture-old"}.note)
 
             // Re-query after preview: changed provider source blocks even metadata-only dismissal.
@@ -286,6 +292,7 @@ class SmsWorkflowUiTest {
             source.path="exact-stale"
             tap("تأیید رد")
             requireText("پیامک اصلی تغییر کرده است")
+            marker("actual stale provider rejection shown")
             assertEquals(2,db.transactionDao().getAll().size)
             assertEquals(1,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.PENDING_REVIEW.name})
             source.path="complete"
@@ -294,20 +301,23 @@ class SmsWorkflowUiTest {
             allowed.set(false)
             tap("تأیید رد")
             requireText("دسترسی خواندن پیامک در دسترس نیست")
+            marker("actual denied provider rejection shown")
             assertEquals(1,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.PENDING_REVIEW.name})
             allowed.set(true)
             tap("بررسی مورد ${persianNumber(1)}")
             tap("رد این مورد")
             assertEquals(1,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.PENDING_REVIEW.name})
             tap("تأیید رد")
-            awaitState{db.smsProvenanceDao().all().any{it.status==SmsBindingStatus.DISMISSED.name}}
             requireText("مورد رد شد")
+            awaitState{db.smsProvenanceDao().all().any{it.status==SmsBindingStatus.DISMISSED.name}}
+            marker("actual dismissal visible; physical provenance dismissed")
             requireText("مورد معلق وجود ندارد")
             assertEquals(2,db.transactionDao().getAll().size)
             tap("بستن")
             tap("ادامه بررسی پیامک‌ها")
-            awaitState{db.transactionDao().getAll().size==5}
             requireText("بررسی تا پایان محدوده خوانده‌شده انجام شد")
+            awaitState{db.transactionDao().getAll().size==5}
+            marker("actual continuation reported complete; physical ledger count=5")
             assertEquals(5,db.smsProvenanceDao().all().size)
             assertEquals(4,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.RECORDED.name})
             assertEquals("keep",db.transactionDao().getAll().single{it.id=="fixture-old"}.note)
@@ -346,6 +356,7 @@ class SmsWorkflowUiTest {
             }
             tap("بررسی موارد معلق پیامک")
             requireText("زمان خواندن فهرست به پایان رسید")
+            marker("actual deterministic initial metadata timeout")
             assertEquals(1,calls.get())
             assertEquals(original,db.smsProvenanceDao().all().single())
             assertTrue(db.transactionDao().getAll().isEmpty())
@@ -358,6 +369,7 @@ class SmsWorkflowUiTest {
             requireText("مورد رد شد")
             assertEquals(1,refreshed.get())
             awaitState{db.smsProvenanceDao().all().single().status==SmsBindingStatus.DISMISSED.name}
+            marker("committed dismissal physically present before reload timeout")
             requireText("زمان خواندن فهرست به پایان رسید")
             assertEquals(3,calls.get())
             assertEquals(2,cancelled.get())
@@ -400,6 +412,7 @@ class SmsWorkflowUiTest {
             composeRule.waitUntil(10000){cancelled.get()==4}
             assertEquals(9,calls.get())
             assertEquals(1,refreshed.get())
+            marker("real refresh superseded older generation with no duplicate ledger callback")
             composeRule.onAllNodes(hasText("زمان خواندن فهرست به پایان رسید",substring=true)).assertCountEquals(0)
             tap("بستن")
         } finally {db.close();access.remove();ctx.deleteDatabase(name)}
