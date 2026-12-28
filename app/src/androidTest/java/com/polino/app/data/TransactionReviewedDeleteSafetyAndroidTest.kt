@@ -201,12 +201,15 @@ class TransactionReviewedDeleteSafetyAndroidTest {
     }
     private suspend fun audit(history:Boolean) {
         val context=ctx();val db=openDb(context);val repository=TransactionRepository(context);val budgets=BudgetRepository(context)
-        requireFresh(db,budgets)
+        var owned=false
+        val fixtureMonth=JalaliDate.currentJalaliYearMonth()
         val defects=mutableListOf<String>()
         val route=if(history)"History" else "Home"
         try {
+            requireFresh(db,budgets)
+            owned=true
             seed(db)
-            budgets.setBudget(JalaliDate.currentJalaliYearMonth(),category.name,4321L)
+            budgets.setBudget(fixtureMonth,category.name,4321L)
             val baseline=repository.captureManualBackupV4(budgets);assertValid(baseline)
             assertEquals(2,db.smsProvenanceDao().all().size)
             for((old,afterConfirmOpened) in listOf(source to false, other to true)) {
@@ -264,7 +267,24 @@ class TransactionReviewedDeleteSafetyAndroidTest {
                 if(dismissed)defects.add("Independently missing source silently treated as successful delete")
             }
             assertTrue("$route actual reviewed transaction deletion safety: ${defects.joinToString("; ")}",defects.isEmpty())
-        }finally{db.close()}
+        }finally{
+            try {
+                if(owned) {
+                    // Only exact IDs from this initially empty, disposable fixture.
+                    budgets.deleteBudget(fixtureMonth,category.name)
+                    db.withTransaction {
+                        db.openHelper.writableDatabase.execSQL(
+                            "DELETE FROM sms_provenance_v1 WHERE namespace=? AND providerRowId IN (?,?)",
+                            arrayOf("fixture_tx_delete",1L,2L))
+                        listOf(source,other,normal,missing,sentinel).forEach{db.transactionDao().deleteById(it.id)}
+                        db.categoryDao().deleteByName(category.name)
+                        listOf(sourceAccount,reserve,fresh).forEach{db.accountDao().deleteById(it.id)}
+                    }
+                    requireFresh(db,budgets)
+                    marker("exact owned synthetic fixture rows cleaned; all primary/provenance/budget tables empty")
+                }
+            }finally{db.close()}
+        }
     }
     @Test fun actualHomeReviewedTransactionDeletePreservesIndependentNewerRow()=runBlocking{audit(false)}
     @Test fun actualHistoryReviewedTransactionDeletePreservesIndependentNewerRow()=runBlocking{audit(true)}
