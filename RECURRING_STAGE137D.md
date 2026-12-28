@@ -1,0 +1,5 @@
+# Stage137D R00 diagnostic only
+
+Base accepted R01c: 876755582e22b4f8a1c4cdad08b28b0cf3951424; 48 strict Android jobs, 94 actual methods +377 JVM =471.
+
+Read-only source evidence: FinanceDashboard.kt startup 238–280 reads active recurring rules, writes each due month separately with random ID and REPLACE, then writes lastAppliedYearMonth in a separate call. RecurringDao REPLACE makes the marker a distinct write. This is a risk, not yet proved product red. Diagnostic actual Home warms before seeding, uses two adjacent due months and an unrelated sentinel/budget, actual late marker failure via isolated matching INSERT and UPDATE triggers, exact before/after V4 and real retry/reopen. The post-recurring budget warning is a real completion indicator after budget load in startup. The independent normal case must materialize exact months and be idempotent. Cleanup triggers and synthetic rows only; no real user data, main/phase2, or production change. New matrix scenario solely extends 48 accepted jobs to 50, 94 to 98 real methods; no old gate changes. Malformed-calendar and transaction edit/copy risks deferred; no unbounded malformed loop run.
