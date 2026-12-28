@@ -190,11 +190,11 @@ class ExactFinanceWriteAndroidTest {
                 // exact plain characters, without normalization; AnnotatedString
                 // style/span metadata is not the financial text contract.
                 // No SetText or model access occurs during observation.
-                composeRule.waitUntil(12000) {
+                fun captureExact():Boolean {
                     val nodes=composeRule.onAllNodes(matcher).fetchSemanticsNodes()
                     lastCount=nodes.size
                     val node=nodes.singleOrNull()
-                    if(node==null) {
+                    return if(node==null) {
                         lastEditable=null;lastInput=null;lastVisible=false
                         false
                     } else {
@@ -203,14 +203,31 @@ class ExactFinanceWriteAndroidTest {
                         lastInput=config.getOrNull(SemanticsProperties.InputText)?.text
                         val bounds=node.boundsInWindow
                         lastVisible=bounds.width>0f && bounds.height>0f
-                        lastVisible && lastEditable==value && (lastInput==null || lastInput==value)
+                        lastEditable==value && (lastInput==null || lastInput==value)
                     }
+                }
+                composeRule.waitUntil(12000){captureExact()}
+                // R04 on both APIs observed exact edited text while the same
+                // field was clipped after the viewport scrolled. Only in that
+                // proven condition, reveal that exact real node once, without
+                // repeating SetText or focusing/editing a different field.
+                if(!lastVisible) {
+                    marker("editable exact but clipped; reveal once: $label")
+                    val exactValue=SemanticsMatcher("exact edited field") { node ->
+                        val config=node.config
+                        val editable=config.getOrNull(SemanticsProperties.EditableText)?.text
+                        val input=config.getOrNull(SemanticsProperties.InputText)?.text
+                        editable==value && (input==null || input==value)
+                    }
+                    composeRule.onNode(matcher and exactValue).assertExists().performScrollTo()
+                    marker("editable actual reveal requested: $label")
+                    composeRule.waitUntil(12000){captureExact() && lastVisible}
                 }
                 assertEquals(1,lastCount)
                 assertEquals(value,lastEditable)
                 if(lastInput!=null) assertEquals(value,lastInput)
                 assertTrue("Actual editable field is not visible: $label",lastVisible)
-                marker("editable exact snapshot observed: $label")
+                marker("editable exact visible snapshot observed: $label")
             } catch(original:Throwable) {
                 // All values here belong to the disposable synthetic fixture.
                 throw AssertionError("Exact editable observation timed out: $label; expected='$value'; "+
@@ -244,8 +261,8 @@ class ExactFinanceWriteAndroidTest {
                 }
             }
             assertTrue("Actual displayed field was not edited: $label",invoked && accepted)
-            // Synchronize only on actual observed text, not a second locate or
-            // scroll that may race a new IME/recomposition snapshot.
+            // Synchronize on the actual observed text. One explicit reveal is
+            // permitted only after exact content is already proven but clipped.
             awaitExactEditable(label,value)
         }
         fun rawVisible(label:String,value:String) {
