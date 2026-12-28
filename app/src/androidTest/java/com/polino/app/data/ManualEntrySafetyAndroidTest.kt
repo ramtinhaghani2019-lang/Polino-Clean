@@ -72,7 +72,8 @@ class ManualEntrySafetyAndroidTest {
                 composeRule.waitUntil(15000){composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()}
                 val node=composeRule.onNode(matcher).assertExists()
                 try{node.performScrollTo()}catch(_:AssertionError){}catch(_:IllegalStateException){}
-                val revealEligible=label in setOf("ثبت و ذخیره تراکنش ✓",
+                val categoryReveal=label==category || label==staleCategory
+                val revealEligible=categoryReveal || label in setOf("ثبت و ذخیره تراکنش ✓",
                     "عنوان (اختیاری؛ خالی = نام دسته)", "توضیحات یا بابت (اختیاری)", "فروشگاه/مبدأ (اختیاری)")
                 if(revealEligible && runCatching { node.assertIsDisplayed() }.isFailure) {
                     marker("exact composed clipped control $label bounds=${node.fetchSemanticsNode().boundsInRoot}; actual reveal")
@@ -80,10 +81,24 @@ class ManualEntrySafetyAndroidTest {
                     // Reacquire by exact matcher and explicitly reveal in an actual scroller.
                     val scrolls=composeRule.onAllNodes(hasScrollAction()).fetchSemanticsNodes().size
                     for(i in scrolls-1 downTo 0) {
-                        try { composeRule.onAllNodes(hasScrollAction())[i].performScrollToNode(matcher) }
-                        catch(_:AssertionError){}catch(_:IllegalStateException){}
+                        var scrolled=false
+                        try {
+                            composeRule.onAllNodes(hasScrollAction())[i].performScrollToNode(matcher)
+                            scrolled=true
+                        } catch(_:AssertionError){}catch(_:IllegalStateException){}
                         val matches=composeRule.onAllNodes(matcher).fetchSemanticsNodes()
-                        if(matches.size==1 && runCatching { composeRule.onNode(matcher).assertIsDisplayed() }.isSuccess) break
+                        if(matches.size==1) {
+                            if(runCatching { composeRule.onNode(matcher).assertIsDisplayed() }.isSuccess) break
+                            // Category chips are nested in an actual horizontal
+                            // row inside the lazy vertical sheet. After a successful
+                            // vertical reveal, reacquire the unique live chip and
+                            // reveal its actual horizontal ancestor once if needed.
+                            if(categoryReveal && scrolled) {
+                                try { composeRule.onNode(matcher).performScrollTo() }
+                                catch(_:AssertionError){}catch(_:IllegalStateException){}
+                                if(runCatching { composeRule.onNode(matcher).assertIsDisplayed() }.isSuccess) break
+                            }
+                        }
                     }
                 }
                 return composeRule.onNode(matcher).assertExists().assertIsDisplayed()
@@ -333,7 +348,10 @@ class ManualEntrySafetyAndroidTest {
                 requireText("دسته را انتخاب کنید.")
                 verifyDetails()
                 // Explicit review of the refreshed child only; account retained.
+                button(category).assertIsNotSelected()
                 tap(category)
+                composeRule.waitUntil(10000) { composeRule.onAllNodes(hasText(category) and hasClickAction() and isSelected()).fetchSemanticsNodes().size==1 }
+                button(category).assertIsSelected()
                 tap(save)
                 val reparented=awaitOneNew("category parent explicitly reselected",beforeParentRows,reserve,category)
 
