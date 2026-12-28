@@ -202,6 +202,7 @@ fun ManagementScreen(
     var showChequeDialog by remember { mutableStateOf(false) }
     var showAccountDialog by remember { mutableStateOf(false) }
     var renameAccountTarget by remember { mutableStateOf<AccountEntity?>(null) }
+    var deleteAccountTarget by remember { mutableStateOf<AccountEntity?>(null) }
     var detailAccount by remember { mutableStateOf<AccountEntity?>(null) }
     var detailSenders by remember { mutableStateOf<List<AccountSmsSenderEntity>>(emptyList()) }
     var allSenders by remember { mutableStateOf<List<AccountSmsSenderEntity>>(emptyList()) }
@@ -1616,15 +1617,7 @@ fun ManagementScreen(
                 renameAccountTarget = accountToDetail
                 detailAccount = null
             },
-            onDelete = {
-                scope.launch {
-                    repository.deleteAccount(accountToDetail.id)
-                    accounts = repository.getAccounts()
-                    transactions = repository.getAll()
-                    allSenders = repository.getAccountSmsLinks()
-                    detailAccount = null
-                }
-            },
+            onDelete = { deleteAccountTarget = accountToDetail },
             onAddSender = { showSenderDialog = true },
             detectedSenders = detectedSenders,
             onScanSenders = { runDetectSenders() },
@@ -1641,6 +1634,25 @@ fun ManagementScreen(
                 scope.launch {
                     repository.removeAccountSmsSender(accountToDetail.id, sender)
                     detailSenders = repository.getAccountSmsSenders(accountToDetail.id)
+                    allSenders = repository.getAccountSmsLinks()
+                }
+            }
+        )
+    }
+
+    val accountToDelete = deleteAccountTarget
+    if (accountToDelete != null) {
+        AccountDeleteDialog(
+            repository = repository,
+            account = accountToDelete,
+            onDismiss = { deleteAccountTarget = null },
+            onDeleted = {
+                deleteAccountTarget = null
+                detailAccount = null
+                scope.launch {
+                    // This deletion refresh must never invoke fallback-account seeding.
+                    accounts = repository.readManualEntryChoices().accounts
+                    transactions = repository.getAll()
                     allSenders = repository.getAccountSmsLinks()
                 }
             }

@@ -175,20 +175,13 @@ internal class TransactionRepository(context: Context) {
         return true
     }
 
-    /**
-     * حذف حساب؛ تراکنش‌ها، هدف‌ها و قاعده‌های تکرارشونده‌اش به «اصلی»
-     * منتقل می‌شوند و هیچ تراکنشی از دست نمی‌رود. حساب «اصلی» خودش
-     * حذف نمی‌شود.
-     */
-    suspend fun deleteAccount(id: String): Boolean {
-        if (id == "main") return false
-        accountDao.reassignTransactions(id, "main")
-        goalDao.reassignAccounts(id, "main")
-        recurringDao.reassignAccounts(id, "main")
-        accountSmsSenderDao.deleteForAccount(id)
-        accountDao.deleteById(id)
-        return true
-    }
+    /** Read/review only. Account deletion never transfers rows, detaches senders or seeds a fallback. */
+    suspend fun reviewAccountDeletion(account: AccountEntity): AccountDeletionDecision =
+        reviewEmptyAccountDeletion(database, account)
+
+    /** Explicitly confirmed exact empty account; authoritative re-read and DELETE are one transaction. */
+    suspend fun deleteReviewedAccount(review: AccountDeletionDecision): AccountDeletionDecision =
+        deleteReviewedEmptyAccount(database, review)
 
     /** همه اتصال‌های سرشماره پیامک به حساب‌ها (مرتب بر اساس حساب و فرستنده). */
     suspend fun getAccountSmsLinks(): List<AccountSmsSenderEntity> =

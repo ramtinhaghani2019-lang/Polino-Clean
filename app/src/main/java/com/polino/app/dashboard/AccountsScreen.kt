@@ -84,6 +84,7 @@ internal fun AccountsScreen(
     var showAccountDialog by remember { mutableStateOf(false) }
     var showSenderDialog by remember { mutableStateOf(false) }
     var renameAccountTarget by remember { mutableStateOf<AccountEntity?>(null) }
+    var deleteAccountTarget by remember { mutableStateOf<AccountEntity?>(null) }
 
     LaunchedEffect(Unit) {
         accounts = runCatching { repository.getAccounts() }.getOrDefault(emptyList())
@@ -270,18 +271,31 @@ internal fun AccountsScreen(
                 renameAccountTarget = accountToDetail
                 detailAccount = null
             },
-            onDelete = {
-                scope.launch {
-                    repository.deleteAccount(accountToDetail.id)
-                    refreshAccounts()
-                    detailAccount = null
-                }
-            },
+            onDelete = { deleteAccountTarget = accountToDetail },
             onAddSender = { showSenderDialog = true },
             onRemoveSender = { sender ->
                 scope.launch {
                     repository.removeAccountSmsSender(accountToDetail.id, sender)
                     detailSenders = repository.getAccountSmsSenders(accountToDetail.id)
+                    allSenders = repository.getAccountSmsLinks()
+                }
+            }
+        )
+    }
+
+    val accountToDelete = deleteAccountTarget
+    if (accountToDelete != null) {
+        AccountDeleteDialog(
+            repository = repository,
+            account = accountToDelete,
+            onDismiss = { deleteAccountTarget = null },
+            onDeleted = {
+                deleteAccountTarget = null
+                detailAccount = null
+                scope.launch {
+                    // This deletion refresh must never invoke fallback-account seeding.
+                    accounts = repository.readManualEntryChoices().accounts
+                    transactions = repository.getAll()
                     allSenders = repository.getAccountSmsLinks()
                 }
             }

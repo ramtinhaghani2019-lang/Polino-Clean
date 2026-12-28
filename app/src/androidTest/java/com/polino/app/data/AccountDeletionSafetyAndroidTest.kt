@@ -28,6 +28,7 @@ class AccountDeletionSafetyAndroidTest {
     private val now = 1762300000000L
     private val source = AccountEntity("fixture-delete", "Fixture Delete Account", "Fixture bank")
     private val reserve = AccountEntity("fixture-reserve", "Fixture Reserve Account")
+    private val empty = AccountEntity("fixture-empty", "Fixture Empty Account")
     private val main = AccountEntity("main", "Fixture Main Account")
     private val category = CategoryEntity("Fixture deletion expense", false)
     private fun context(): Context {
@@ -46,6 +47,7 @@ class AccountDeletionSafetyAndroidTest {
         db.withTransaction {
             db.accountDao().upsert(source)
             db.accountDao().upsert(reserve)
+            db.accountDao().upsert(empty)
             if(withMain) db.accountDao().upsert(main)
             db.categoryDao().upsert(category)
             db.transactionDao().insertPayment(TransactionEntity("fixture-delete-tx","Fixture source ledger",1234567L,false,category.name,now,source.id,"keep note","keep store"))
@@ -116,10 +118,28 @@ class AccountDeletionSafetyAndroidTest {
     }.getOrDefault("Compose roots unavailable")
     private fun tapText(label:String)=tap(hasText(label) and hasClickAction(),label)
 
+    private fun assertValid(data:CompleteBackupV4) {
+        assertTrue("No account references may dangle",orphans(data.legacy.primary).isEmpty())
+        checkExactBefore(data)
+    }
+
+    private fun requireDecisionCounts(count:Long) {
+        listOf("تراکنش‌ها","اهداف پس‌انداز","تراکنش‌های تکرارشونده","اقساط","طلب و بدهی","دارایی‌ها","اتصال پیامک").forEach { label ->
+            requireText("$label: $count")
+        }
+    }
+
+    private fun openAccountReview(account:AccountEntity) {
+        tapText(account.name)
+        requireText("موجودی فعلی")
+        tap(hasContentDescription("گزینه‌ها") and hasClickAction(),"گزینه‌ها")
+        tapText("حذف")
+        requireText("حذف حساب")
+    }
+
     @Test fun actualAccountDeletionDoesNotOrphanReferencesOrSilentlyMoveWithoutReview()=runBlocking {
         val ctx=context();val db=openDb(ctx);val repository=TransactionRepository(ctx);val budgets=BudgetRepository(ctx)
         val device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        val problems=mutableListOf<String>()
         requireFresh(db,budgets)
         try {
             for(withMain in listOf(true,false)) {
@@ -136,91 +156,169 @@ class AccountDeletionSafetyAndroidTest {
                     requireText("مدیریت مالی")
                     tapText("حساب‌ها و کارت‌ها")
                     requireText("حساب‌ها و کارت‌های بانکی")
-                    tapText(source.name)
-                    requireText("موجودی فعلی")
-                    tap(hasContentDescription("گزینه‌ها") and hasClickAction(),"گزینه‌ها")
                     val before=repository.captureManualBackupV4(budgets)
-                    checkExactBefore(before)
+                    assertValid(before)
                     assertEquals(withMain,before.legacy.primary.accounts.any{it.id=="main"})
                     marker("actual menu before delete withMain=$withMain, physical baseline valid")
+                    openAccountReview(source)
+                    requireText("این حساب وابستگی دارد؛ حذف نمی‌شود. ابتدا وابستگی‌ها را جداگانه بررسی کنید.")
+                    requireDecisionCounts(1L)
+                    composeRule.onAllNodes(hasText("تأیید حذف حساب") and hasClickAction()).assertCountEquals(0)
+                    assertEquals("All seven dependent tables, sender links, provenance and budgets must remain exact",before,repository.captureManualBackupV4(budgets))
+                    marker("actual blocked review withMain=$withMain; all seven dependency counts=1; exact V4 unchanged")
+                    tapText("بستن")
+                    composeRule.waitUntil(15_000){composeRule.onAllNodes(hasText("حذف حساب")).fetchSemanticsNodes().isEmpty()}
+                    assertEquals(before,repository.captureManualBackupV4(budgets))
+                    // Close the actual account detail sheet, not the account screen.
+                    requireText("موجودی فعلی")
+                    assertTrue(device.pressKeyCode(android.view.KeyEvent.KEYCODE_BACK))
+                    composeRule.waitUntil(15_000){composeRule.onAllNodes(hasText("موجودی فعلی")).fetchSemanticsNodes().isEmpty()}
+                    requireText("حساب‌ها و کارت‌های بانکی")
+                    openAccountReview(empty)
+                    requireText("این حساب هیچ وابستگی ثبت‌شده‌ای ندارد. فقط حساب حذف می‌شود.")
+                    requireDecisionCounts(0L)
+                    assertEquals(before,repository.captureManualBackupV4(budgets))
+                    tapText("انصراف")
+                    composeRule.waitUntil(15_000){composeRule.onAllNodes(hasText("حذف حساب")).fetchSemanticsNodes().isEmpty()}
+                    assertEquals("Actual cancellation must not touch any row",before,repository.captureManualBackupV4(budgets))
+                    marker("actual empty account canceled withMain=$withMain; physical exact baseline unchanged")
+                    requireText("موجودی فعلی")
+                    tap(hasContentDescription("گزینه‌ها") and hasClickAction(),"گزینه‌ها")
                     tapText("حذف")
-                    // Wait for the actual old UI to close its detail sheet; no fake
-                    // repository action. This diagnostic intentionally records the
-                    // existing path before proposing a new review/blocked UI.
+                    requireText("این حساب هیچ وابستگی ثبت‌شده‌ای ندارد. فقط حساب حذف می‌شود.")
+                    assertEquals(before,repository.captureManualBackupV4(budgets))
+                    tapText("تأیید حذف حساب")
                     composeRule.waitUntil(15_000){
-                        composeRule.onAllNodes(hasText("موجودی فعلی")).fetchSemanticsNodes().isEmpty()
+                        composeRule.onAllNodes(hasText("حذف حساب")).fetchSemanticsNodes().isEmpty() &&
+                            composeRule.onAllNodes(hasText(empty.name)).fetchSemanticsNodes().isEmpty()
                     }
                     val after=repository.captureManualBackupV4(budgets)
-                    val p=after.legacy.primary
-                    val dangling=orphans(p)
-                    val validation=validateStandaloneV4(after)
-                    val removed=p.accounts.none{it.id==source.id}
-                    marker("actual delete completed withMain=$withMain; removed=$removed; orphans=$dangling; V4 valid=${validation.valid}; invalid refs=${validation.legacyIssues.map{it.table+":"+it.field}}")
-                    marker("actual dependent targets: tx=${p.transactions.single{it.id=="fixture-delete-tx"}.accountId}; goal=${p.goals.single().accountId}; recurring=${p.recurring.single().accountId}; installment=${p.installments.single().accountId}; debt=${p.debts.single().accountId}; asset=${p.assets.single().accountId}; sourceSenderRetained=${p.accountSmsSenders.any{it.accountId==source.id}}; reserveSenderRetained=${p.accountSmsSenders.any{it.accountId==reserve.id}}; provenanceUnchanged=${before.provenance==after.provenance}")
-                    assertEquals("Account provenance must not be changed by this action",before.provenance,after.provenance)
-                    assertEquals(before.legacy.budgets,after.legacy.budgets)
-                    assertEquals(before.legacy.primary.transactions.single{it.id=="fixture-reserve-tx"},p.transactions.single{it.id=="fixture-reserve-tx"})
-                    assertEquals(withMain,p.accounts.any{it.id=="main"})
-                    if(removed && before!=after) problems += "withMain=$withMain direct delete changed dependent data without review"
-                    if(dangling.isNotEmpty()) problems += "withMain=$withMain orphans=$dangling"
-                    if(!validation.valid) problems += "withMain=$withMain V4 invalid=${validation.legacyIssues.map{it.table+":"+it.field}}"
+                    val expected=before.copy(legacy=before.legacy.copy(primary=before.legacy.primary.copy(
+                        accounts=before.legacy.primary.accounts.filterNot{it.id==empty.id})))
+                    assertEquals("Only explicitly confirmed empty account may disappear",expected,after)
+                    assertEquals(withMain,after.legacy.primary.accounts.any{it.id=="main"})
+                    assertValid(after)
+                    marker("actual confirmed empty deletion withMain=$withMain; exactly one account removed, all financial rows and V4 valid")
                 }
                 clearFixture(db,budgets)
                 requireFresh(db,budgets)
             }
-            assertTrue("Account deletion safety violations: $problems",problems.isEmpty())
         } finally { clearFixture(db,budgets);db.close() }
     }
 
     @Test fun physicalAccountDeleteRollbackAndConcurrentReviewedSavePreserveExactRows()=runBlocking {
         val ctx=context();val db=openDb(ctx);val repository=TransactionRepository(ctx);val budgets=BudgetRepository(ctx)
-        val peer=openDb(ctx);val problems=mutableListOf<String>()
+        val peer=openDb(ctx)
         requireFresh(db,budgets)
         try {
             seed(db,budgets,true)
             val before=repository.captureManualBackupV4(budgets)
-            checkExactBefore(before)
+            assertValid(before)
+            val blocked=repository.reviewAccountDeletion(source)
+            assertEquals(AccountDeletionStatus.BLOCKED_DEPENDENCIES,blocked.status)
+            assertEquals(AccountDeletionDependencies(1,1,1,1,1,1,1),blocked.dependencies)
+            assertEquals(AccountDeletionStatus.STALE,repository.deleteReviewedAccount(blocked).status)
+            assertEquals(AccountDeletionStatus.PROTECTED_MAIN,repository.reviewAccountDeletion(main).status)
+            assertEquals(before,repository.captureManualBackupV4(budgets))
+            val emptyReview=repository.reviewAccountDeletion(empty)
+            assertEquals(AccountDeletionStatus.READY,emptyReview.status)
+            assertEquals(AccountDeletionDependencies(0,0,0,0,0,0,0),emptyReview.dependencies)
             db.openHelper.writableDatabase.execSQL("""CREATE TRIGGER fixture_abort_account_delete BEFORE DELETE ON accounts
-                WHEN OLD.id = 'fixture-delete' BEGIN SELECT RAISE(ABORT,'synthetic late delete failure'); END""")
+                WHEN OLD.id = 'fixture-empty' BEGIN SELECT RAISE(ABORT,'synthetic late delete failure'); END""")
             try {
-                val result=runCatching{repository.deleteAccount(source.id)}
+                assertEquals(AccountDeletionStatus.FAILED,repository.deleteReviewedAccount(emptyReview).status)
                 val after=repository.captureManualBackupV4(budgets)
-                marker("late synthetic trigger outcome=${result.getOrNull()} threw=${result.isFailure}; exactSnapshotUnchanged=${before==after}")
-                val b=before.legacy.primary;val a=after.legacy.primary
-                marker("late trigger exact table equality: accounts=${b.accounts==a.accounts}; tx=${b.transactions==a.transactions}; goal=${b.goals==a.goals}; recurring=${b.recurring==a.recurring}; installment=${b.installments==a.installments}; debt=${b.debts==a.debts}; asset=${b.assets==a.assets}; sender=${b.accountSmsSenders==a.accountSmsSenders}")
-                if(before!=after) problems += "late DELETE abort left partial dependent mutations"
-                assertEquals(before.provenance,after.provenance)
-                assertEquals(before.legacy.budgets,after.legacy.budgets)
+                assertEquals(before,after)
+                marker("late synthetic trigger on reviewed empty account: FAILED, all 17 V4 table snapshots exact unchanged")
             } finally { db.openHelper.writableDatabase.execSQL("DROP TRIGGER fixture_abort_account_delete") }
+            val freshReview=repository.reviewAccountDeletion(empty)
+            assertEquals(AccountDeletionStatus.READY,freshReview.status)
+            assertEquals(AccountDeletionStatus.DELETED,repository.deleteReviewedAccount(freshReview).status)
+            val removed=repository.captureManualBackupV4(budgets)
+            assertEquals(before.copy(legacy=before.legacy.copy(primary=before.legacy.primary.copy(
+                accounts=before.legacy.primary.accounts.filterNot{it.id==empty.id}))),removed)
+            assertValid(removed)
+            marker("explicit fresh review after trigger removed exactly one empty account")
+
+            val stale=AccountEntity("fixture-stale","Fixture stale account")
+            db.accountDao().upsert(stale)
+            val staleReview=repository.reviewAccountDeletion(stale)
+            assertEquals(AccountDeletionStatus.READY,staleReview.status)
+            peer.accountDao().upsert(stale.copy(name="Fixture renamed account"))
+            val renamed=repository.captureManualBackupV4(budgets)
+            assertEquals(AccountDeletionStatus.STALE,repository.deleteReviewedAccount(staleReview).status)
+            assertEquals(renamed,repository.captureManualBackupV4(budgets))
+            marker("same-ID rename after review rejected exact stale snapshot")
+
+            // Seven independent dependency-arrival cases after a genuine READY
+            // preview. Each authoritative in-transaction count must independently block.
+            val kinds=listOf("transactions","goals","recurring","installments","debts","assets","smsSenders")
+            for((i,kind) in kinds.withIndex()) {
+                val acc=AccountEntity("fixture-arrival-$i","Fixture arrival $i")
+                db.accountDao().upsert(acc)
+                val review=repository.reviewAccountDeletion(acc)
+                assertEquals(AccountDeletionStatus.READY,review.status)
+                when(kind) {
+                    "transactions" -> peer.transactionDao().insertPayment(TransactionEntity("fixture-arrival-tx","Fixture arrival",12L,false,category.name,now,acc.id,"",""))
+                    "goals" -> peer.goalDao().upsert(GoalEntity("fixture-arrival-goal","Fixture arrival",22L,acc.id))
+                    "recurring" -> peer.recurringDao().upsert(RecurringEntity("fixture-arrival-rec","Fixture arrival",33L,false,category.name,acc.id,1,"1405-01",null))
+                    "installments" -> peer.installmentDao().upsert(InstallmentEntity("fixture-arrival-install","Fixture arrival",44L,2,0,null,22L,now,acc.id))
+                    "debts" -> peer.debtDao().upsert(DebtEntity("fixture-arrival-debt","Fixture arrival",55L,false,false,acc.id))
+                    "assets" -> peer.assetDao().upsert(AssetEntity("fixture-arrival-asset","Fixture arrival","طلا","گرم",1.0,12.0,13.0,acc.id))
+                    "smsSenders" -> peer.accountSmsSenderDao().upsert(AccountSmsSenderEntity(acc.id,"FIXTURE-NEW-SENDER"))
+                }
+                val arrived=repository.captureManualBackupV4(budgets)
+                val result=repository.deleteReviewedAccount(review)
+                assertEquals(AccountDeletionStatus.BLOCKED_DEPENDENCIES,result.status)
+                val expected=List(7){j->if(j==i)1L else 0L}
+                assertEquals(AccountDeletionDependencies(expected[0],expected[1],expected[2],expected[3],expected[4],expected[5],expected[6]),result.dependencies)
+                assertEquals(arrived,repository.captureManualBackupV4(budgets))
+                assertValid(arrived)
+                marker("late dependency=$kind blocked independently, exact raw V4 unchanged")
+            }
             clearFixture(db,budgets)
             requireFresh(db,budgets)
-            db.withTransaction { db.accountDao().upsert(main);db.accountDao().upsert(reserve);db.categoryDao().upsert(category) }
+            db.accountDao().upsert(reserve)
+            val last=repository.captureManualBackupV4(budgets)
+            assertEquals(AccountDeletionStatus.LAST_ACCOUNT,repository.reviewAccountDeletion(reserve).status)
+            assertEquals(last,repository.captureManualBackupV4(budgets))
+            assertTrue(last.legacy.primary.accounts.none{it.id=="main"})
+            marker("last actual non-main account protected without creating main")
+            db.withTransaction { db.accountDao().upsert(main);db.categoryDao().upsert(category) }
+
             repeat(8){ i ->
                 val account=AccountEntity("fixture-race-$i","Fixture race $i")
                 db.accountDao().upsert(account)
+                val review=repository.reviewAccountDeletion(account)
+                assertEquals(AccountDeletionStatus.READY,review.status)
                 val row=MoneyTransaction("fixture-race-tx-$i","Fixture racing save",321L,false,category.name,now,account.id,"race note","race store")
                 val ready=CompletableDeferred<Unit>()
                 val outcome=coroutineScope {
                     val saver=async(Dispatchers.IO){ready.await();insertReviewedManualEntry(peer,ReviewedManualEntry(row,account,category))}
-                    val deleter=async(Dispatchers.IO){ready.await();runCatching{repository.deleteAccount(account.id)}}
+                    val deleter=async(Dispatchers.IO){ready.await();repository.deleteReviewedAccount(review)}
                     ready.complete(Unit)
                     saver.await() to deleter.await()
                 }
                 val current=repository.captureManualBackupV4(budgets)
-                val p=current.legacy.primary
-                val saved=p.transactions.singleOrNull{it.id==row.id}
-                val dangling=orphans(p)
-                marker("race=$i; save=${outcome.first}; delete=${outcome.second.getOrNull()}; found=${saved!=null}; orphans=$dangling")
-                if(dangling.isNotEmpty()) problems += "race=$i orphan=$dangling"
-                if(outcome.first==ManualEntrySaveResult.APPLIED) {
-                    assertNotNull(saved)
-                    assertEquals(row.toEntity(),saved!!.copy(accountId=row.accountId))
-                } else assertNull(saved)
-                assertTrue(outcome.first in setOf(ManualEntrySaveResult.APPLIED,ManualEntrySaveResult.ACCOUNT_STALE))
-                val v=validateStandaloneV4(current)
-                if(!v.valid) problems += "race=$i invalid V4"
+                val primary=current.legacy.primary
+                val saved=primary.transactions.singleOrNull{it.id==row.id}
+                val kept=primary.accounts.any{it==account}
+                when(outcome.first) {
+                    ManualEntrySaveResult.APPLIED -> {
+                        assertEquals(AccountDeletionStatus.BLOCKED_DEPENDENCIES,outcome.second.status)
+                        assertTrue(kept)
+                        assertEquals(row.toEntity(),saved)
+                    }
+                    ManualEntrySaveResult.ACCOUNT_STALE -> {
+                        assertEquals(AccountDeletionStatus.DELETED,outcome.second.status)
+                        assertFalse(kept)
+                        assertNull(saved)
+                    }
+                    else -> fail("Unexpected guarded save result: ${outcome.first}")
+                }
+                assertValid(current)
+                marker("race=$i; save=${outcome.first}; delete=${outcome.second.status}; sourceKept=$kept; physical exact V4 valid")
             }
-            assertTrue("Account delete physical violations: $problems",problems.isEmpty())
         } finally { clearFixture(db,budgets);peer.close();db.close() }
     }
 }
