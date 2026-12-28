@@ -35,13 +35,16 @@ class ManualEntrySafetyAndroidTest {
         assertTrue("Fresh disposable emulator required",repository.getAll().isEmpty())
         val account = "fixture-entry-account"
         val reserve = "fixture-entry-reserve"
+        val staleAccount = "fixture-entry-stale-deletion"
         val category = "Fixture entry expense"
+        val staleCategory = "Fixture stale expense"
         repository.upsertAccount(AccountEntity(account,"Fixture Entry Account"))
         repository.upsertAccount(AccountEntity(reserve,"Fixture Reserve Account"))
+        repository.upsertAccount(AccountEntity(staleAccount,"Fixture Stale Account"))
         assertTrue(repository.addCategory(category,false))
+        assertTrue(repository.addCategory(staleCategory,false))
         val db = Room.databaseBuilder(ctx,PolinoDatabase::class.java,"polino_db").build()
         val device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        val defects = mutableListOf<String>()
         fun marker(stage:String) { android.util.Log.i("PolinoManualEntryFixture",stage) }
         fun diagnostics(label: String): String {
             val tree=runCatching {
@@ -69,7 +72,10 @@ class ManualEntrySafetyAndroidTest {
                 composeRule.waitUntil(15000){composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()}
                 val node=composeRule.onNode(matcher).assertExists()
                 try{node.performScrollTo()}catch(_:AssertionError){}catch(_:IllegalStateException){}
-                if(label=="ثبت و ذخیره تراکنش ✓" && runCatching { node.assertIsDisplayed() }.isFailure) {
+                val revealEligible=label in setOf("ثبت و ذخیره تراکنش ✓",
+                    "عنوان (اختیاری؛ خالی = نام دسته)", "توضیحات یا بابت (اختیاری)", "فروشگاه/مبدأ (اختیاری)")
+                if(revealEligible && runCatching { node.assertIsDisplayed() }.isFailure) {
+                    marker("exact composed clipped control $label bounds=${node.fetchSemanticsNode().boundsInRoot}; actual reveal")
                     // A real node may already be composed but clipped at a lazy viewport edge.
                     // Reacquire by exact matcher and explicitly reveal in an actual scroller.
                     val scrolls=composeRule.onAllNodes(hasScrollAction()).fetchSemanticsNodes().size
@@ -151,8 +157,15 @@ class ManualEntrySafetyAndroidTest {
         }
         fun setDetails() {
             tap("اطلاعات تکمیلی (تاریخ، بابت، فروشگاه)")
-            fields.forEach { (label,value)->exactField(label,value,true) }
-            hideKeyboardIfVisible()
+            fields.forEach { (label,value)->
+                exactField(label,value,true)
+                marker("exact optional edit completed: $label")
+                // A new edit may open a distinct actual keyboard. Reveal the
+                // next field only after that observed keyboard is absent.
+                hideKeyboardIfVisible()
+                exactField(label,value,false)
+                assertNull("IME reappeared without a new edit",visibleKeyboardPackage())
+            }
             verifyDetails()
         }
         fun sheetVisible() = composeRule.onAllNodes(hasText(save) or hasText("در حال ذخیره…")).fetchSemanticsNodes().isNotEmpty()
@@ -171,6 +184,28 @@ class ManualEntrySafetyAndroidTest {
             marker("$label count=${rows.size-start} refs=${rows.map{it.accountId+":"+it.category}}")
             return rows
         }
+        fun assertExactNewRow(row:MoneyTransaction,expectedAccount:String,expectedCategory:String) {
+            assertTrue(row.id.isNotBlank())
+            assertEquals(1L,row.amount)
+            assertFalse(row.income)
+            assertEquals(expectedAccount,row.accountId)
+            assertEquals(expectedCategory,row.category)
+            assertEquals("Fixture manual title",row.title)
+            assertEquals("Fixture manual note",row.note)
+            assertEquals("Fixture manual store",row.store)
+            assertTrue(row.dateMillis>0L)
+        }
+        suspend fun awaitOneNew(label:String,before:List<MoneyTransaction>,expectedAccount:String,expectedCategory:String): MoneyTransaction {
+            withTimeout(20000) { while(repository.getAll().size<=before.size) delay(100) }
+            awaitDismiss()
+            val after=repository.getAll()
+            assertEquals("$label expected exactly one new row",before.size+1,after.size)
+            assertTrue("$label previous physical rows unchanged",before.all{it in after})
+            val row=after.single{ candidate -> before.none{it.id==candidate.id} }
+            assertExactNewRow(row,expectedAccount,expectedCategory)
+            marker("$label added=1 valid=1 exact reviewed fields")
+            return row
+        }
         try {
             ActivityScenario.launch(MainActivity::class.java).use {
                 withTimeout(20000) {
@@ -180,67 +215,62 @@ class ManualEntrySafetyAndroidTest {
                 listOf("com.android.permissioncontroller","com.google.android.permissioncontroller","com.android.packageinstaller").forEach{pkg->
                     device.findObject(By.res(pkg,"permission_deny_button"))?.click()
                 }
-                // Case 1: no explicit account, and no main exists.
+                // Case 1: the original missing-main regression. No implicit account choice.
                 open()
                 tap(save)
-                val missing=awaitObservation("unselected",0,"حساب را انتخاب کنید.")
-                if(missing.isNotEmpty()) {
-                    defects += "Unselected account produced ${missing.map{it.accountId}}"
-                    awaitDismiss()
-                    open()
-                } else {
-                    requireText("حساب را انتخاب کنید.")
-                    button(save).assertIsDisplayed()
-                }
-                // Case 2: choose a real account, enter optional fields, then remove the reviewed account.
+                assertEquals(0,awaitObservation("unselected",0,"حساب را انتخاب کنید.").size)
+                requireText("حساب را انتخاب کنید.")
+                button(save).assertIsDisplayed()
+
+                // Case 2a: changed account under the same ID. The first stale
+                // write rejects and preserves exact optional fields; observing the
+                // new label is not an explicit review. Second Save still rejects.
                 setDetails()
+                val oldAccountChoice=button("Fixture Entry Account").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
                 tap("Fixture Entry Account")
                 val reviewedAccount=db.accountDao().getAll().single{it.id==account}
                 db.accountDao().upsert(reviewedAccount.copy(name="Fixture Renamed Account"))
-                val beforeRename=repository.getAll().size
+                val beforeRename=repository.getAll()
                 tap(save)
-                assertEquals(beforeRename,awaitObservation("renamed account stale",beforeRename,"حساب انتخاب‌شده دیگر معتبر نیست.").size)
+                assertEquals(beforeRename,awaitObservation("renamed account stale",beforeRename.size,"حساب انتخاب‌شده دیگر معتبر نیست."))
                 requireText("حساب انتخاب‌شده دیگر معتبر نیست.")
                 verifyDetails()
-                // See actual refreshed label, but do not perform a selection action.
                 requireText("Fixture Renamed Account")
                 marker("same-ID rename refreshed; attempt without reselect")
                 tap(save)
-                val unreviewedRename=awaitObservation("renamed account no reselect",beforeRename,"حساب را انتخاب کنید.")
-                if(unreviewedRename.size!=beforeRename) {
-                    defects += "Same-ID account rename accepted without reselect"
-                    val wrong=unreviewedRename.filter { it.accountId==account }.single()
-                    assertEquals(1L,wrong.amount)
-                    assertEquals("Fixture manual title",wrong.title)
-                    assertEquals("Fixture manual note",wrong.note)
-                    assertEquals("Fixture manual store",wrong.store)
-                    marker("same-ID rename wrong committed row preserves exact reviewed fields")
-                    awaitDismiss()
-                    open()
-                    setDetails()
-                } else {
-                    requireText("حساب را انتخاب کنید.")
-                    verifyDetails()
-                }
-                tap("Fixture Renamed Account")
-                db.accountDao().deleteById(account)
-                val beforeStale=repository.getAll().size
+                assertEquals("Same-ID account rename requires explicit reselection",beforeRename,
+                    awaitObservation("renamed account no reselect",beforeRename.size,"حساب را انتخاب کنید."))
+                requireText("حساب را انتخاب کنید.")
+                verifyDetails()
+                // A captured actual callback from the previous displayed choice
+                // can arrive after refresh; it is not review of the new label.
+                composeRule.runOnIdle { assertTrue(oldAccountChoice()) }
+                marker("delayed old account callback delivered")
                 tap(save)
-                val stale=awaitObservation("deleted account",beforeStale,"حساب انتخاب‌شده دیگر معتبر نیست.")
-                if(stale.size!=beforeStale) {
-                    defects += "Deleted account produced ${stale.filter{it.accountId==account}.size} ledger row(s)"
-                    awaitDismiss()
-                    open()
-                    setDetails()
-                } else {
-                    requireText("حساب انتخاب‌شده دیگر معتبر نیست.")
-                    button(save).assertIsDisplayed()
-                    verifyDetails()
-                }
+                assertEquals(beforeRename,awaitObservation("old account callback no reselect",beforeRename.size,"حساب را انتخاب کنید."))
+                requireText("حساب را انتخاب کنید.")
+                verifyDetails()
+                // Explicit review of the new account label only; category retained.
+                tap("Fixture Renamed Account")
+                tap(save)
+                val renamed=awaitOneNew("renamed account explicitly reselected",beforeRename,account,category)
+
+                // Case 2b: keep the original deleted-account gate, using a distinct
+                // disposable account so the valid previously saved row is not orphaned.
+                open()
+                setDetails()
+                tap("Fixture Stale Account")
+                db.accountDao().deleteById(staleAccount)
+                val beforeStale=repository.getAll()
+                tap(save)
+                assertEquals(beforeStale,awaitObservation("deleted account",beforeStale.size,"حساب انتخاب‌شده دیگر معتبر نیست."))
+                requireText("حساب انتخاب‌شده دیگر معتبر نیست.")
+                verifyDetails()
+
                 // Case 3: valid existing account and category; two actual OnClick events in one frame,
                 // before any recomposition or coroutine dispatch can disable the control.
                 tap("Fixture Reserve Account")
-                val beforeRapid=repository.getAll().size
+                val beforeRapid=repository.getAll()
                 val control=button(save)
                 composeRule.waitUntil(15000) { composeRule.onAllNodes(hasText(save) and hasClickAction() and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
                 val click=control.assertIsEnabled().fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
@@ -248,87 +278,80 @@ class ManualEntrySafetyAndroidTest {
                     assertTrue(click())
                     assertTrue(click())
                 }
-                withTimeout(20000) { while(repository.getAll().size<=beforeRapid) delay(100) }
-                awaitDismiss()
-                val rapid=repository.getAll()
-                val valid=rapid.filter{it.accountId==reserve}
-                marker("rapid two actual events added=${rapid.size-beforeRapid} valid=${valid.size}")
-                if(rapid.size-beforeRapid!=1 || valid.size!=1 ||
-                    valid.singleOrNull()?.amount!=1L || valid.singleOrNull()?.category!=category ||
-                    valid.singleOrNull()?.title!="Fixture manual title" ||
-                    valid.singleOrNull()?.note!="Fixture manual note" || valid.singleOrNull()?.store!="Fixture manual store") {
-                    defects += "Rapid two events produced ${rapid.size-beforeRapid} rows"
-                }
-                // Case 4: no category chosen. Then a reviewed category is physically removed.
+                val rapid=awaitOneNew("rapid two actual events",beforeRapid,reserve,category)
+
+                // Case 4a: no category chosen. Then same category key, compatible new parent.
                 open(chooseCategory=false)
                 tap("Fixture Reserve Account")
-                val beforeUnselectedCategory=repository.getAll().size
+                val beforeUnselectedCategory=repository.getAll()
                 tap(save)
-                assertEquals(beforeUnselectedCategory,awaitObservation("unselected category",beforeUnselectedCategory,"دسته را انتخاب کنید.").size)
+                assertEquals(beforeUnselectedCategory,awaitObservation("unselected category",beforeUnselectedCategory.size,"دسته را انتخاب کنید."))
                 requireText("دسته را انتخاب کنید.")
+                val oldCategoryChoice=button(category).fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
                 tap(category)
                 setDetails()
                 val reviewedCategory=db.categoryDao().getAll().single{it.name==category}
                 db.categoryDao().upsert(CategoryEntity("Fixture parent expense",false))
                 db.categoryDao().upsert(reviewedCategory.copy(parentId="Fixture parent expense"))
                 val beforeParentRows=repository.getAll()
-                val beforeParentChange=beforeParentRows.size
                 tap(save)
-                assertEquals(beforeParentChange,awaitObservation("same-key category changed parent stale",beforeParentChange,"دسته انتخاب‌شده دیگر معتبر نیست.").size)
+                assertEquals(beforeParentRows,awaitObservation("same-key category changed parent stale",beforeParentRows.size,"دسته انتخاب‌شده دیگر معتبر نیست."))
                 requireText("دسته انتخاب‌شده دیگر معتبر نیست.")
                 verifyDetails()
-                // Reveal the actual refreshed parent group, without a category selection.
                 tap("همه دسته‌ها")
                 requireText("Fixture parent expense")
                 requireText(category)
                 marker("same-key category changed parent; attempt without reselect")
                 tap(save)
-                val unreviewedCategory=awaitObservation("category parent no reselect",beforeParentChange,"دسته را انتخاب کنید.")
-                if(unreviewedCategory.size!=beforeParentChange) {
-                    defects += "Same-key category parent change accepted without reselect"
-                    val wrong=unreviewedCategory.filter { row -> beforeParentRows.none{it.id==row.id} }.single()
-                    assertEquals(1L,wrong.amount)
-                    assertEquals(reserve,wrong.accountId)
-                    assertEquals(category,wrong.category)
-                    assertEquals("Fixture manual title",wrong.title)
-                    assertEquals("Fixture manual note",wrong.note)
-                    assertEquals("Fixture manual store",wrong.store)
-                    marker("same-key parent change wrong committed row preserves exact reviewed fields")
-                    awaitDismiss()
-                    open(chooseCategory=false)
-                    tap("Fixture Reserve Account")
-                } else {
-                    requireText("دسته را انتخاب کنید.")
-                }
-                tap(category)
-                db.categoryDao().deleteByName(category)
-                val beforeCategory=repository.getAll().size
+                assertEquals("Same-key category parent change requires explicit reselection",beforeParentRows,
+                    awaitObservation("category parent no reselect",beforeParentRows.size,"دسته را انتخاب کنید."))
+                requireText("دسته را انتخاب کنید.")
+                verifyDetails()
+                composeRule.runOnIdle { assertTrue(oldCategoryChoice()) }
+                marker("delayed old category callback delivered")
                 tap(save)
-                val deletedCategory=awaitObservation("deleted category",beforeCategory,"دسته انتخاب‌شده دیگر معتبر نیست.")
-                if(deletedCategory.size!=beforeCategory) {
-                    defects += "Deleted category produced a ledger row"
-                    awaitDismiss()
-                } else {
-                    requireText("دسته انتخاب‌شده دیگر معتبر نیست.")
-                    button(save).assertIsDisplayed()
-                }
-                // The keypad itself keeps the entire out-of-range raw amount visible and
-                // blocks writing it; no implicit account/category is created to make a save succeed.
-                if(deletedCategory.size==beforeCategory) tapDesc("بستن")
+                assertEquals(beforeParentRows,awaitObservation("old category callback no reselect",beforeParentRows.size,"دسته را انتخاب کنید."))
+                requireText("دسته را انتخاب کنید.")
+                verifyDetails()
+                // Explicit review of the refreshed child only; account retained.
+                tap(category)
+                tap(save)
+                val reparented=awaitOneNew("category parent explicitly reselected",beforeParentRows,reserve,category)
+
+                // Case 4b: original physically deleted category gate, on a separate
+                // fixture with no saved rows. Existing valid rows remain referentially valid.
+                open(chooseCategory=false)
+                tap("Fixture Reserve Account")
+                tap("همه دسته‌ها")
+                tap(staleCategory)
+                db.categoryDao().deleteByName(staleCategory)
+                val beforeCategory=repository.getAll()
+                tap(save)
+                assertEquals(beforeCategory,awaitObservation("deleted category",beforeCategory.size,"دسته انتخاب‌شده دیگر معتبر نیست."))
+                requireText("دسته انتخاب‌شده دیگر معتبر نیست.")
+                button(save).assertIsDisplayed()
+
+                // Original keypad overflow test; no implicit account/category or rounded amount.
+                tapDesc("بستن")
                 open(chooseCategory=false)
                 tapDesc("حذف رقم")
                 repeat(19) { tap("۹") }
                 requireText("9999999999999999999")
-                val beforeOverflow=repository.getAll().size
+                val beforeOverflow=repository.getAll()
                 tap(save)
-                assertEquals(beforeOverflow,awaitObservation("overflow amount",beforeOverflow,"مبلغ مثبت و صحیح را وارد کنید.").size)
+                assertEquals(beforeOverflow,awaitObservation("overflow amount",beforeOverflow.size,"مبلغ مثبت و صحیح را وارد کنید."))
                 requireText("مبلغ مثبت و صحیح را وارد کنید.")
                 requireText("9999999999999999999")
-                assertTrue(defects.joinToString("; "),defects.isEmpty())
-                assertEquals(1,repository.getAll().size)
-                assertEquals(valid.singleOrNull(),repository.getAll().singleOrNull())
-                assertTrue(db.accountDao().getAll().none { it.id=="main" })
-                assertTrue(db.categoryDao().getAll().none { it.name==category })
+                val finalRows=repository.getAll()
+                assertEquals(3,finalRows.size)
+                assertEquals(setOf(renamed,rapid,reparented),finalRows.toSet())
+                val actualAccounts=db.accountDao().getAll().map{it.id}.toSet()
+                val actualCategories=db.categoryDao().getAll().map{it.name}.toSet()
+                assertTrue(finalRows.all{it.accountId in actualAccounts && it.category in actualCategories})
+                assertFalse("main" in actualAccounts)
+                assertFalse(staleAccount in actualAccounts)
+                assertFalse(staleCategory in actualCategories)
+                marker("exact three separately reviewed rows preserved; no orphan or duplicate")
             }
         } finally { db.close(); repository.closeReceiverRepository() }
     }

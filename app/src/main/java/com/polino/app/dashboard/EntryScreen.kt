@@ -114,6 +114,7 @@ fun EntryScreen(
     var saved by remember { mutableStateOf(false) }
     var loadingChoices by remember { mutableStateOf(true) }
     fun canEdit() = !saving && !saved
+    fun canSelectReference() = canEdit() && !loadingChoices
     suspend fun refreshChoices() {
         loadingChoices = true
         try {
@@ -408,7 +409,8 @@ fun EntryScreen(
                     // انتخاب‌شده بنفش پررنگ، بقیه تیره با حاشیه.
                     val selectedAccount = selectedAccountId == account.id
                     Surface(
-                        onClick = { if(canEdit()) { selectedAccountId = account.id; error = "" } },
+                        onClick = { if(canSelectReference() && accounts.any { it == account }) { selectedAccountId = account.id; error = "" } },
+                        enabled = canSelectReference(),
                         shape = RoundedCornerShape(16.dp),
                         color = if (selectedAccount) EntryGold else Color(0xFF2A2150),
                         border = if (selectedAccount) null else BorderStroke(1.dp, Color(0xFF3D3368))
@@ -464,15 +466,17 @@ fun EntryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     suggestions.forEach { suggestion ->
+                        val shownCategory = categories.singleOrNull { it.name == suggestion.category }
                         FilterChip(
                             selected = selectedCategory == suggestion.category,
                             onClick = {
-                                if(canEdit()) {
+                                if(canSelectReference() && shownCategory != null && isManualCategoryAvailable(shownCategory,categories,!isExpense)) {
                                     selectedCategory = suggestion.category
                                     amountText = suggestion.amount.toString()
                                     error = ""
                                 }
                             },
+                            enabled = canSelectReference(),
                             // مرحله ۱۱۲: چیپ پیشنهاد فقط آیکون + برچسب است مثل پرگار؛
                             // مبلغ نمایش داده نمی‌شود، ولی با زدن چیپ همان‌طور پر می‌شود.
                             label = {
@@ -501,7 +505,8 @@ fun EntryScreen(
                         ) {
                             FilterChip(
                                 selected = selectedCategory == main.name,
-                                onClick = { if(canEdit()) { selectedCategory = main.name; error = "" } },
+                                onClick = { if(canSelectReference() && isManualCategoryAvailable(main,categories,!isExpense)) { selectedCategory = main.name; error = "" } },
+                                enabled = canSelectReference(),
                                 label = { Text(main.name) },
                                 leadingIcon = {
                                     Icon(categoryIconFor(main), contentDescription = null)
@@ -514,7 +519,8 @@ fun EntryScreen(
                             subs.forEach { sub ->
                                 FilterChip(
                                     selected = selectedCategory == sub.name,
-                                    onClick = { if(canEdit()) { selectedCategory = sub.name; error = "" } },
+                                    onClick = { if(canSelectReference() && isManualCategoryAvailable(sub,categories,!isExpense)) { selectedCategory = sub.name; error = "" } },
+                                    enabled = canSelectReference(),
                                     label = { Text(sub.name) },
                                     leadingIcon = {
                                         Icon(categoryIconFor(sub), contentDescription = null)
@@ -635,10 +641,12 @@ fun EntryScreen(
                                             onSaved()
                                         }
                                         ManualEntrySaveResult.ACCOUNT_STALE -> {
+                                            selectedAccountId = null
                                             error = "حساب انتخاب‌شده دیگر معتبر نیست."
                                             refreshChoices()
                                         }
                                         ManualEntrySaveResult.CATEGORY_STALE -> {
+                                            selectedCategory = null
                                             error = "دسته انتخاب‌شده دیگر معتبر نیست."
                                             refreshChoices()
                                         }
