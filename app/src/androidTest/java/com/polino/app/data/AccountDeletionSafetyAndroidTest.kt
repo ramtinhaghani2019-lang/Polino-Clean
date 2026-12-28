@@ -169,11 +169,28 @@ class AccountDeletionSafetyAndroidTest {
                     tapText("بستن")
                     composeRule.waitUntil(15_000){composeRule.onAllNodes(hasText("حذف حساب")).fetchSemanticsNodes().isEmpty()}
                     assertEquals(before,repository.captureManualBackupV4(budgets))
-                    // Close the actual account detail sheet, not the account screen.
+                    // Close only the actual detail sheet using the live Material3
+                    // drag handle's user-facing accessibility Dismiss action.
+                    // A device Back may collapse an expanded sheet before hiding it.
                     requireText("موجودی فعلی")
-                    assertTrue(device.pressKeyCode(android.view.KeyEvent.KEYCODE_BACK))
-                    composeRule.waitUntil(15_000){composeRule.onAllNodes(hasText("موجودی فعلی")).fetchSemanticsNodes().isEmpty()}
-                    requireText("حساب‌ها و کارت‌های بانکی")
+                    val dismissMatcher=SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.Dismiss)
+                    try {
+                        composeRule.waitForIdle()
+                        composeRule.waitUntil(15_000) {
+                            composeRule.onAllNodes(dismissMatcher,useUnmergedTree=true).fetchSemanticsNodes().size==1 &&
+                                runCatching { composeRule.onNode(dismissMatcher,useUnmergedTree=true).assertIsDisplayed() }.isSuccess
+                        }
+                        val handle=composeRule.onNode(dismissMatcher,useUnmergedTree=true).assertExists().assertIsDisplayed()
+                        marker("actual live account detail accessibility dismiss; one action")
+                        handle.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.Dismiss)
+                        composeRule.waitUntil(15_000){composeRule.onAllNodes(hasText("موجودی فعلی")).fetchSemanticsNodes().isEmpty()}
+                        requireText("حساب‌ها و کارت‌های بانکی")
+                        composeRule.onNode(hasText("حساب‌ها و کارت‌های بانکی")).assertIsDisplayed()
+                    } catch(e:Throwable) {
+                        throw AssertionError("Actual account detail did not close via its displayed Dismiss action\n"+fixturePendingUiSnapshotForAccount(),e)
+                    }
+                    assertEquals("Closing account detail must preserve every physical row",before,repository.captureManualBackupV4(budgets))
+                    marker("actual account detail dismissed; account list visible and exact V4 unchanged")
                     openAccountReview(empty)
                     requireText("این حساب هیچ وابستگی ثبت‌شده‌ای ندارد. فقط حساب حذف می‌شود.")
                     requireDecisionCounts(0L)
