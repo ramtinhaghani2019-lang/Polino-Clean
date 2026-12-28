@@ -2,6 +2,7 @@ package com.polino.app.data
 
 import android.content.Context
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.*
@@ -141,7 +142,26 @@ class FinancialRawAmountAndroidTest {
         }else assertEquals("ABSENT",ime)
         composeRule.waitForIdle()
     }
+    private fun revealGoalFieldLabelIfNeeded(label:String) {
+        val index=when(label){"عنوان هدف مالی"->2;targetLabel->3;savedLabel->4;else->return}
+        composeRule.waitForIdle()
+        val match=hasText(label)
+        val current=composeRule.onAllNodes(match,useUnmergedTree=true).fetchSemanticsNodes()
+        if(current.size==1&&runCatching{composeRule.onNode(match,useUnmergedTree=true).assertIsDisplayed()}.isSuccess)return
+        // Actual Goal ModalBottomSheet's LazyColumn; never scroll the background
+        // Home/management list or invoke an unmounted/hidden control.
+        val list=SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and hasAnyAncestor(isDialog())
+        val lists=composeRule.onAllNodes(list,useUnmergedTree=true).fetchSemanticsNodes()
+        assertEquals("Unique actual visible modal vertical list for $label",1,lists.size)
+        val live=composeRule.onNode(list,useUnmergedTree=true).assertIsDisplayed()
+        marker("actual goal sheet bounded reveal '$label' index=$index listId=${lists.single().id}")
+        live.performScrollToIndex(index)
+        composeRule.waitUntil(15000){composeRule.onAllNodes(match,useUnmergedTree=true).fetchSemanticsNodes().size==1}
+        composeRule.onNode(match,useUnmergedTree=true).assertIsDisplayed()
+    }
     private fun externalLabelMatcher(label:String):SemanticsMatcher {
+        revealGoalFieldLabelIfNeeded(label)
         val labelNode=locate(hasText(label),label,true).fetchSemanticsNode()
         fun rootId(n:SemanticsNode):Int=generateSequence(n){it.parent}.last().id
         val top=labelNode.boundsInRoot.bottom-2f
