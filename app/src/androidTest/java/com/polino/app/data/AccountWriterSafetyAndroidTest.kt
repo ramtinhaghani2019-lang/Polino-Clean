@@ -14,9 +14,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.StaleObjectException
 import com.polino.app.BuildConfig
 import com.polino.app.MainActivity
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.delay
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -110,21 +112,57 @@ class AccountWriterSafetyAndroidTest {
         locate(hasContentDescription(label) and hasClickAction(),label).assertIsEnabled().performClick();composeRule.waitForIdle()
     }
     private fun requireText(label:String) {
-        composeRule.waitUntil(15000){composeRule.onAllNodes(hasText(label)).fetchSemanticsNodes().isNotEmpty()}
+        try {
+            composeRule.waitUntil(15000){composeRule.onAllNodes(hasText(label)).fetchSemanticsNodes().isNotEmpty()}
+        }catch(e:Throwable){throw AssertionError(diagnostics(label),e)}
+    }
+    private enum class ImeObservation { VISIBLE, ABSENT, UNKNOWN }
+    private fun observeIme():ImeObservation {
+        var unknown=false
+        for(pkg in listOf("com.google.android.inputmethod.latin","com.android.inputmethod.latin")){
+            try {
+                for(node in device().findObjects(By.pkg(pkg))) {
+                    try {
+                        val b=node.visibleBounds
+                        if(b.width()>0&&b.height()>0)return ImeObservation.VISIBLE
+                    }catch(_:StaleObjectException){unknown=true}
+                }
+            }catch(_:StaleObjectException){unknown=true}
+        }
+        // A stale hierarchy never means the keyboard is absent.
+        return if(unknown)ImeObservation.UNKNOWN else ImeObservation.ABSENT
     }
     private fun hideImeAfterEdit() {
-        fun ime():Boolean=listOf("com.google.android.inputmethod.latin","com.android.inputmethod.latin").any{pkg->
-            device().findObjects(By.pkg(pkg)).any{it.visibleBounds.width()>0&&it.visibleBounds.height()>0}
+        if(observeIme()!=ImeObservation.VISIBLE) {
+            try { composeRule.waitUntil(5000){observeIme()==ImeObservation.VISIBLE} }catch(_:ComposeTimeoutException){}
         }
-        if(!ime()) {
-            try { composeRule.waitUntil(5000){ime()} }catch(_:ComposeTimeoutException){}
+        var observed=observeIme()
+        if(observed==ImeObservation.UNKNOWN) {
+            composeRule.waitUntil(5000){
+                observed=observeIme()
+                observed!=ImeObservation.UNKNOWN
+            }
         }
-        if(ime()) {
+        if(observed==ImeObservation.VISIBLE) {
+            marker("actual IME visible; one observed Back")
             val injected=device().pressKeyCode(android.view.KeyEvent.KEYCODE_BACK)
-            composeRule.waitUntil(10000){!ime()}
+            composeRule.waitUntil(10000){observeIme()==ImeObservation.ABSENT}
             assertTrue("One actual IME Back injection",injected)
-        }
+            marker("actual IME independently observed absent")
+        }else assertEquals(ImeObservation.ABSENT,observed)
         composeRule.waitForIdle()
+    }
+    private suspend fun awaitGoalPhysical(repository:TransactionRepository,budgets:BudgetRepository):CompleteBackupV4 {
+        // The real sheet closes before its asynchronous reload. Re-read only
+        // physical Room state after actual Save, while driving Compose v2.
+        composeRule.waitUntil(15000){composeRule.onAllNodes(hasText("تعریف هدف مالی جدید")).fetchSemanticsNodes().isEmpty()}
+        repeat(60) {
+            composeRule.waitForIdle()
+            val actual=repository.captureManualBackupV4(budgets)
+            if(actual.legacy.primary.goals.size==1)return actual
+            delay(250)
+        }
+        throw AssertionError(diagnostics("actual Save closed but physical goal row never appeared"))
     }
     private fun replaceExact(m:SemanticsMatcher,label:String,value:String,unmerged:Boolean=false) {
         locate(m,label,unmerged).performTextReplacement(value)
@@ -156,6 +194,8 @@ class AccountWriterSafetyAndroidTest {
         replaceExact(matcher,label,value,true)
     }
     private fun startup(ctx:Context) {
+        val config=ctx.resources.configuration
+        marker("actual disposable viewport px=${device().displayWidth}x${device().displayHeight}; dp=${config.screenWidthDp}x${config.screenHeightDp}; densityDpi=${config.densityDpi}")
         composeRule.waitUntil(20_000){ctx.getSharedPreferences("polino_finance_v1",Context.MODE_PRIVATE).getBoolean("sms_pattern_seeds_v1",false)}
         listOf("com.android.permissioncontroller","com.google.android.permissioncontroller","com.android.packageinstaller").forEach{pkg->
             device().findObject(By.res(pkg,"permission_deny_button"))?.click()
@@ -211,14 +251,15 @@ class AccountWriterSafetyAndroidTest {
                         externalLabelInput("مبلغ کل هدف (تومان)","23456")
                         assertEquals(before,repository.captureManualBackupV4(budgets))
                         tapText("ساخت هدف مالی")
-                        requireText("Fixture writer goal")
-                        val after=repository.captureManualBackupV4(budgets)
+                        val after=awaitGoalPhysical(repository,budgets)
                         val row=after.legacy.primary.goals.single()
                         assertEquals("Fixture writer goal",row.name);assertEquals(23456L,row.target);assertEquals(0L,row.savedAmount)
                         assertEquals(before.copy(legacy=before.legacy.copy(primary=before.legacy.primary.copy(goals=listOf(row)))),after)
                         val v=validateStandaloneV4(after)
                         marker("actual goal saved account=${row.accountId}; mainExists=false; V4 valid=${v.valid}; issues=${v.legacyIssues.map{it.table+":"+it.field}}")
                         if(after.legacy.primary.accounts.none{it.id==row.accountId}||!v.valid)problems+="actual goal orphan account=${row.accountId}"
+                        // The actual card may be below the lazy viewport; reveal genuine UI.
+                        locate(hasText("Fixture writer goal"),"actual saved goal card")
                     }
                 }
             } finally {clear(db,budgets)}
