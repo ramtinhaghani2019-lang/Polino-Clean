@@ -5,6 +5,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.room.Room
 import androidx.room.withTransaction
@@ -22,6 +23,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import java.util.UUID
 
@@ -122,12 +124,21 @@ class ExactFinanceWriteAndroidTest {
         repository.upsert(sentinel)
         val device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
 
+        // Synthetic fixture stage markers identify a stalled actual UI action
+        // without logging real user content or bypassing the UI.
+        fun marker(stage:String) { android.util.Log.i("PolinoExactWriteFixture",stage) }
+
         fun diagnostics(label: String): String {
             val tree=runCatching {
                 val roots=composeRule.onAllNodes(isRoot(),useUnmergedTree=true)
                 (0 until roots.fetchSemanticsNodes().size).joinToString("\n"){roots[it].printToString(20)}
             }.getOrDefault("Compose roots unavailable")
-            return "Missing or inaccessible actual control: $label\n$tree"
+            val hierarchy=runCatching {
+                val out=ByteArrayOutputStream()
+                device.dumpWindowHierarchy(out)
+                out.toString("UTF-8").take(24000)
+            }.getOrDefault("Device hierarchy unavailable")
+            return "Missing or inaccessible actual control: $label\n$tree\n$hierarchy"
         }
         fun locate(matcher: SemanticsMatcher, label: String): SemanticsNodeInteraction {
             try {
@@ -150,39 +161,105 @@ class ExactFinanceWriteAndroidTest {
             locate(hasText(label,substring=substring),label)
         }
         fun button(label:String)=locate(hasText(label) and hasClickAction(),label)
-        fun tap(label:String){button(label).performClick();composeRule.waitForIdle()}
+        fun tap(label:String){
+            marker("tap locate: $label")
+            val control=button(label)
+            marker("tap click: $label")
+            control.performClick()
+            marker("tap wait idle: $label")
+            composeRule.waitForIdle()
+            marker("tap complete: $label")
+        }
         fun assertDisabled(label:String){locate(hasText(label),label).assertIsNotEnabled()}
-        fun tapDesc(label:String){locate(hasContentDescription(label) and hasClickAction(),label).performClick();composeRule.waitForIdle()}
+        fun tapDesc(label:String){
+            marker("tap description locate: $label")
+            locate(hasContentDescription(label) and hasClickAction(),label).performClick()
+            marker("tap description wait idle: $label")
+            composeRule.waitForIdle()
+            marker("tap description complete: $label")
+        }
+        fun awaitExactEditable(label:String,value:String) {
+            val matcher=hasContentDescription(label) and hasSetTextAction()
+            var lastCount=-1
+            var lastEditable:String?=null
+            var lastInput:String?=null
+            var lastVisible=false
+            marker("editable await exact snapshot: $label")
+            try {
+                // Capture one actual semantics snapshot per poll. Compare the
+                // exact plain characters, without normalization; AnnotatedString
+                // style/span metadata is not the financial text contract.
+                // No SetText or model access occurs during observation.
+                composeRule.waitUntil(12000) {
+                    val nodes=composeRule.onAllNodes(matcher).fetchSemanticsNodes()
+                    lastCount=nodes.size
+                    val node=nodes.singleOrNull()
+                    if(node==null) {
+                        lastEditable=null;lastInput=null;lastVisible=false
+                        false
+                    } else {
+                        val config=node.config
+                        lastEditable=config.getOrNull(SemanticsProperties.EditableText)?.text
+                        lastInput=config.getOrNull(SemanticsProperties.InputText)?.text
+                        val bounds=node.boundsInWindow
+                        lastVisible=bounds.width>0f && bounds.height>0f
+                        lastVisible && lastEditable==value && (lastInput==null || lastInput==value)
+                    }
+                }
+                assertEquals(1,lastCount)
+                assertEquals(value,lastEditable)
+                if(lastInput!=null) assertEquals(value,lastInput)
+                assertTrue("Actual editable field is not visible: $label",lastVisible)
+                marker("editable exact snapshot observed: $label")
+            } catch(original:Throwable) {
+                // All values here belong to the disposable synthetic fixture.
+                throw AssertionError("Exact editable observation timed out: $label; expected='$value'; "+
+                    "lastCount=$lastCount lastVisible=$lastVisible lastEditable='$lastEditable' lastInput='$lastInput'\n"+
+                    diagnostics(label),original)
+            }
+        }
+
         fun input(label:String,value:String) {
             val matcher=hasContentDescription(label) and hasSetTextAction()
             // Actual editable accessibility action on the displayed field.
-            // API26 R01 RequestFocus triggered an IME viewport recycle before
-            // SetText. Do not write to model state or bypass onValueChange.
+            // Reacquire only if the stale-node error was BEFORE invocation.
+            // Once SetText is invoked, never repeat it to rescue an assertion.
+            var invoked=false
+            var accepted=false
             repeat(3) { attempt ->
-                try {
-                    locate(matcher,label).performSemanticsAction(SemanticsActions.SetText) { action ->
+                if(!accepted) try {
+                    marker("input locate attempt ${attempt+1}: $label")
+                    val field=locate(matcher,label)
+                    marker("input invoke actual SetText: $label")
+                    field.performSemanticsAction(SemanticsActions.SetText) { action ->
+                        assertFalse("SetText invoked more than once: $label",invoked)
+                        invoked=true
                         assertTrue("Actual field rejected SetText: $label",action(AnnotatedString(value)))
+                        accepted=true
                     }
-                    composeRule.waitForIdle()
-                    locate(matcher,label).assert(SemanticsMatcher.expectValue(
-                        SemanticsProperties.EditableText,AnnotatedString(value)))
-                    return
+                    marker("input actual SetText accepted: $label")
                 } catch (e: AssertionError) {
-                    if (attempt==2 || e.message?.contains("no longer in the tree",ignoreCase=true)!=true)
+                    if (invoked || attempt==2 || e.message?.contains("no longer in the tree",ignoreCase=true)!=true)
                         throw e
-                    // Reacquire only on the observed stale-layout exception.
                 }
             }
+            assertTrue("Actual displayed field was not edited: $label",invoked && accepted)
+            // Synchronize only on actual observed text, not a second locate or
+            // scroll that may race a new IME/recomposition snapshot.
+            awaitExactEditable(label,value)
         }
         fun rawVisible(label:String,value:String) {
-            locate(hasContentDescription(label) and hasSetTextAction(),label).assert(
-                SemanticsMatcher.expectValue(SemanticsProperties.EditableText,AnnotatedString(value)))
+            marker("raw field locate: $label")
+            locate(hasContentDescription(label) and hasSetTextAction(),label).assertIsDisplayed()
+            awaitExactEditable(label,value)
         }
         suspend fun awaitState(label:String,check:suspend ()->Boolean) {
-            repeat(80){if(check())return;delay(250)}
+            marker("physical state await: $label")
+            repeat(80){if(check()){marker("physical state observed: $label");return};delay(250)}
             fail("Actual state timeout: $label")
         }
 
+        marker("actual UI scenario launch")
         ActivityScenario.launch(MainActivity::class.java).use {
             awaitState("startup"){
                 ctx.getSharedPreferences("polino_finance_v1",Context.MODE_PRIVATE).getBoolean("sms_pattern_seeds_v1",false)
@@ -190,7 +267,9 @@ class ExactFinanceWriteAndroidTest {
             listOf("com.android.permissioncontroller","com.google.android.permissioncontroller","com.android.packageinstaller").forEach{pkg->
                 device.findObject(By.res(pkg,"permission_deny_button"))?.click()
             }
+            marker("actual Management entry")
             tap("مدیریت");requireText("مدیریت مالی")
+            marker("actual installment editor")
             tap("اقساط");tap("قسط جدید")
             input("عنوان قسط","synthetic loan")
             input("تعداد کل اقساط","٢")
@@ -220,6 +299,7 @@ class ExactFinanceWriteAndroidTest {
             assertEquals(2,installment.monthCount)
             assertEquals(accountId,installment.accountId)
             assertEquals(listOf(sentinel),repository.getAll()) // no historical ledger
+            marker("first exact installment physical assertions complete")
             // The creation uses a nested sheet. Durable Room insertion
             // can precede its asynchronous refresh/dismissal; wait for its
             // actual save form to disappear and the saved row to be shown.
