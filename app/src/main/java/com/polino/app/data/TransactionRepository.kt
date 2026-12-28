@@ -332,6 +332,11 @@ internal class TransactionRepository(context: Context) {
 
     suspend fun getRecurring(): List<RecurringEntity> = recurringDao.getAll()
 
+    /** Dedicated reviewed forms; old restore/fixture APIs below deliberately remain separate. */
+    suspend fun saveReviewedDebt(input: ReviewedDebtWrite): AccountWriterResult = writeReviewedDebt(database,input)
+    suspend fun saveReviewedGoal(input: ReviewedGoalWrite): AccountWriterResult = writeReviewedGoal(database,input)
+    suspend fun saveReviewedAsset(input: ReviewedAssetWrite): AccountWriterResult = writeReviewedAsset(database,input)
+
     suspend fun addRecurring(item: RecurringEntity) = recurringDao.upsert(item)
 
     suspend fun updateRecurring(item: RecurringEntity) = recurringDao.upsert(item)

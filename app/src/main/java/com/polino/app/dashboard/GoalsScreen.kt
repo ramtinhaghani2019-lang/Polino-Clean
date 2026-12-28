@@ -68,6 +68,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.polino.app.data.ChequeReminderEntity
 import com.polino.app.data.GoalEntity
+import com.polino.app.data.ReviewedGoalWrite
+import com.polino.app.data.AccountWriterResult
 import com.polino.app.data.InstallmentEntity
 import com.polino.app.data.NoteEntity
 import com.polino.app.data.PlanEntity
@@ -368,14 +370,12 @@ fun GoalsScreen(
     if (showSheet || goalToEdit != null) {
         GoalSheet(
             initial = goalToEdit,
+            repository = repository,
             onDismiss = { showSheet = false; goalToEdit = null },
-            onSave = { goal ->
-                scope.launch {
-                    runCatching { repository.addGoal(goal) }
-                    reloadData()
-                }
-                showSheet = false
-                goalToEdit = null
+            onSave = { reviewed ->
+                val result=repository.saveReviewedGoal(reviewed)
+                if(result==AccountWriterResult.APPLIED)runCatching{reloadData()}
+                result
             }
         )
     }
@@ -569,9 +569,14 @@ private fun GoalCard(
 @Composable
 private fun GoalSheet(
     initial: GoalEntity?,
+    repository: TransactionRepository,
     onDismiss: () -> Unit,
-    onSave: (GoalEntity) -> Unit
+    onSave: suspend (ReviewedGoalWrite) -> AccountWriterResult
 ) {
+    val accountChoice=rememberWriterAccountChoice(repository,initial?.accountId)
+    val draftId=remember(initial?.id){initial?.id ?: UUID.randomUUID().toString()}
+    val saveScope=rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf(initial?.name ?: "") }
     var targetText by remember { mutableStateOf(initial?.target?.toString() ?: "") }
     var savedText by remember {
@@ -579,10 +584,10 @@ private fun GoalSheet(
     }
     var dueMillis by remember { mutableStateOf(initial?.dueMillis) }
     var category by remember {
-        mutableStateOf(initial?.category?.ifBlank { "پس‌انداز" } ?: "پس‌انداز")
+        mutableStateOf(initial?.category ?: "پس‌انداز")
     }
     var priority by remember {
-        mutableStateOf(initial?.priority?.ifBlank { "متوسط" } ?: "متوسط")
+        mutableStateOf(initial?.priority ?: "متوسط")
     }
     var note by remember { mutableStateOf(initial?.note ?: "") }
     var validation by remember { mutableStateOf("") }
@@ -593,7 +598,7 @@ private fun GoalSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if(!saving)onDismiss() },
         sheetState = sheetState,
         containerColor = GoalSheetDark
     ) {
@@ -612,7 +617,7 @@ private fun GoalSheet(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = Color.White
                     )
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = onDismiss, enabled = !saving) {
                         Icon(Icons.Default.Close, contentDescription = "بستن", tint = Color.White)
                     }
                 }
@@ -630,6 +635,7 @@ private fun GoalSheet(
                             FilterChip(
                                 selected = false,
                                 onClick = { title = suggestion },
+                                enabled = !saving,
                                 label = { Text(suggestion) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     containerColor = GoalSheetCard,
@@ -646,7 +652,8 @@ private fun GoalSheet(
                     required = true,
                     value = title,
                     onValueChange = { title = it },
-                    numeric = false
+                    numeric = false,
+                    enabled = !saving
                 )
             }
             item {
@@ -655,7 +662,8 @@ private fun GoalSheet(
                     required = true,
                     value = targetText,
                     onValueChange = { targetText = it.filterDigits() },
-                    numeric = true
+                    numeric = true,
+                    enabled = !saving
                 )
             }
             item {
@@ -664,7 +672,8 @@ private fun GoalSheet(
                     required = false,
                     value = savedText,
                     onValueChange = { savedText = it.filterDigits() },
-                    numeric = true
+                    numeric = true,
+                    enabled = !saving
                 )
             }
             item {
@@ -698,6 +707,7 @@ private fun GoalSheet(
                             FilterChip(
                                 selected = category == item,
                                 onClick = { category = item },
+                                enabled = !saving,
                                 label = { Text(item) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     containerColor = GoalSheetCard,
@@ -718,6 +728,7 @@ private fun GoalSheet(
                         val selected = priority == item
                         OutlinedButton(
                             onClick = { priority = item },
+                            enabled = !saving,
                             modifier = Modifier.weight(1f),
                             border = BorderStroke(
                                 if (selected) 2.dp else 1.dp,
@@ -740,11 +751,13 @@ private fun GoalSheet(
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
+                    enabled = !saving,
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
                     colors = goalSheetFieldColors()
                 )
             }
+            item { WriterAccountChoicePanel(accountChoice, enabled = !saving && !accountChoice.loading, labelColor = Color.White) }
             if (validation.isNotEmpty()) {
                 item {
                     Text(validation, color = MaterialTheme.colorScheme.error)
@@ -752,47 +765,35 @@ private fun GoalSheet(
             }
             item {
                 Button(
-                    onClick = {
+                    enabled = !saving && !accountChoice.loading,
+                    onClick = save@{
+                        if(saving || accountChoice.loading)return@save
                         val parsedTarget = normalizeDigits(targetText).toLongOrNull()
-                        val parsedSaved = if (savedText.isBlank()) {
-                            0L
-                        } else {
-                            normalizeDigits(savedText).toLongOrNull()
-                        }
-                        val error = when {
+                        val parsedSaved = if (savedText.isBlank()) 0L else normalizeDigits(savedText).toLongOrNull()
+                        val account=accountChoice.selected
+                        validation = when {
                             title.isBlank() -> "عنوان هدف را وارد کنید."
                             parsedTarget == null || parsedTarget <= 0 -> "مبلغ معتبر وارد کنید."
                             parsedSaved == null || parsedSaved < 0 -> "مبلغ پس‌اندازشده معتبر نیست."
+                            account==null -> "حساب مرتبط را انتخاب کنید."
                             else -> ""
                         }
-                        validation = error
-                        if (error.isEmpty() && parsedTarget != null && parsedSaved != null) {
-                            onSave(
-                                initial?.copy(
-                                    name = title.trim(),
-                                    target = parsedTarget,
-                                    savedAmount = parsedSaved,
-                                    dueMillis = dueMillis,
-                                    priority = priority,
-                                    category = category,
-                                    note = note.trim()
-                                ) ?: GoalEntity(
-                                    id = UUID.randomUUID().toString(),
-                                    name = title.trim(),
-                                    target = parsedTarget,
-                                    accountId = "main",
-                                    savedAmount = parsedSaved,
-                                    dueMillis = dueMillis,
-                                    priority = priority,
-                                    category = category,
-                                    note = note.trim()
-                                )
-                            )
+                        if(validation.isNotEmpty() || parsedTarget==null || parsedSaved==null || account==null)return@save
+                        val proposed=GoalEntity(draftId,title.trim(),parsedTarget,account.id,parsedSaved,dueMillis,priority,category,note.trim())
+                        val reviewed=ReviewedGoalWrite(initial,proposed,account)
+                        saving=true
+                        saveScope.launch {
+                            try {
+                                val result=onSave(reviewed)
+                                validation=accountWriterError(result)
+                                if(result==AccountWriterResult.APPLIED)onDismiss()
+                                else if(result==AccountWriterResult.ACCOUNT_STALE)accountChoice.reload(repository,restorePrior=false)
+                            } finally { saving=false }
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (initial == null) "ساخت هدف مالی" else "ذخیره تغییرات")
+                    Text(if(saving)"در حال ذخیره…" else if (initial == null) "ساخت هدف مالی" else "ذخیره تغییرات")
                 }
             }
         }
@@ -827,7 +828,8 @@ private fun GoalSheetAmountField(
     required: Boolean,
     value: String,
     onValueChange: (String) -> Unit,
-    numeric: Boolean
+    numeric: Boolean,
+    enabled: Boolean = true
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -845,6 +847,7 @@ private fun GoalSheetAmountField(
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
+            enabled = enabled,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             suffix = if (numeric) {

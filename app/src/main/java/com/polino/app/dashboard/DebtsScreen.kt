@@ -55,6 +55,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.polino.app.data.DebtEntity
+import com.polino.app.data.ReviewedDebtWrite
+import com.polino.app.data.AccountWriterResult
 import com.polino.app.data.TransactionRepository
 import com.polino.app.data.PaymentResult
 import kotlinx.coroutines.CancellationException
@@ -373,28 +375,18 @@ internal fun DebtsScreen(
     if (showSheet) {
         DebtSheet(
             initial = editTarget,
+            repository = repository,
             onDismiss = {
                 showSheet = false
                 editTarget = null
             },
-            onSave = { person, amount, isReceivable, dueMillis ->
-                scope.launch {
-                    val target = editTarget
-                    repository.addDebt(
-                        DebtEntity(
-                            id = target?.id ?: UUID.randomUUID().toString(),
-                            personName = person,
-                            amount = amount,
-                            isReceivable = isReceivable,
-                            settled = target?.settled ?: false,
-                            accountId = target?.accountId ?: "main",
-                            dueMillis = dueMillis
-                        )
-                    )
-                    debts = repository.getDebts()
-                    showSheet = false
-                    editTarget = null
+            onSave = { reviewed ->
+                val result=repository.saveReviewedDebt(reviewed)
+                if(result==AccountWriterResult.APPLIED) {
+                    // A refresh failure cannot negate a confirmed commit.
+                    runCatching { debts=repository.getDebts() }
                 }
+                result
             }
         )
     }
@@ -427,26 +419,31 @@ private fun debtSheetFieldColors() = OutlinedTextFieldDefaults.colors(
  * ورق «ثبت طلب / بدهی»، عین فرم پرگار: ضامن X، گزینش «طلب (از دیگران)» /
  * «بدهی (به دیگران)» با رنگ سبز/قرمز، نام شخص و مبلغ و تاریخ سررسید هر
  * سه با نشان «اجباری»، نشان «کیپد فارسی» کنار مبلغ، سررسید پیش‌فرض امروز،
- * دکمه‌های انصراف و ذخیره. فرم پرگار ردیف حساب نشان نمی‌دهد؛ حساب تراکنش
- * تسویه همان حساب قبلی (ویرایش) یا «main» (ثبت تازه) می‌ماند.
+ * دکمه‌های انصراف و ذخیره؛ حساب موجود و بررسی‌شده صریح نمایش داده می‌شود.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DebtSheet(
+internal fun DebtSheet(
     initial: DebtEntity?,
+    repository: TransactionRepository,
     onDismiss: () -> Unit,
-    onSave: (person: String, amount: Long, isReceivable: Boolean, dueMillis: Long) -> Unit
+    onSave: suspend (ReviewedDebtWrite) -> AccountWriterResult
 ) {
+    val accountChoice=rememberWriterAccountChoice(repository,initial?.accountId)
+    val draftId=remember(initial?.id){initial?.id ?: UUID.randomUUID().toString()}
+    val saveScope=rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var validation by remember { mutableStateOf("") }
     var person by remember { mutableStateOf(initial?.personName ?: "") }
     var amountText by remember { mutableStateOf(initial?.amount?.toString() ?: "") }
     var isReceivable by remember { mutableStateOf(initial?.isReceivable ?: true) }
-    var dueMillis by remember { mutableStateOf(initial?.dueMillis ?: System.currentTimeMillis()) }
+    var dueMillis by remember { mutableStateOf<Long?>(if(initial==null)System.currentTimeMillis() else initial.dueMillis) }
     var showDatePicker by remember { mutableStateOf(false) }
-    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = dueMillis)
+    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = dueMillis ?: System.currentTimeMillis())
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if(!saving)onDismiss() },
         sheetState = sheetState,
         containerColor = DebtSheetDark
     ) {
@@ -465,7 +462,7 @@ private fun DebtSheet(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = Color.White
                     )
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = onDismiss, enabled = !saving) {
                         Icon(Icons.Default.Close, contentDescription = "بستن", tint = Color.White)
                     }
                 }
@@ -474,6 +471,7 @@ private fun DebtSheet(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(
                         onClick = { isReceivable = true },
+                        enabled = !saving,
                         modifier = Modifier
                             .weight(1f)
                             .height(56.dp),
@@ -485,6 +483,7 @@ private fun DebtSheet(
                     ) { Text("طلب (از دیگران)") }
                     Button(
                         onClick = { isReceivable = false },
+                        enabled = !saving,
                         modifier = Modifier
                             .weight(1f)
                             .height(56.dp),
@@ -514,6 +513,7 @@ private fun DebtSheet(
                     OutlinedTextField(
                         value = person,
                         onValueChange = { person = it },
+                        enabled = !saving,
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         colors = debtSheetFieldColors()
@@ -537,6 +537,7 @@ private fun DebtSheet(
                     OutlinedTextField(
                         value = amountText,
                         onValueChange = { amountText = it },
+                        enabled = !saving,
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -558,7 +559,7 @@ private fun DebtSheet(
                             MaterialTheme.colorScheme.error
                         )
                         Spacer(Modifier.weight(1f))
-                        IconButton(onClick = { showDatePicker = true }) {
+                        IconButton(onClick = { showDatePicker = true }, enabled = !saving) {
                             Icon(
                                 Icons.Default.CalendarMonth,
                                 contentDescription = "انتخاب تاریخ سررسید",
@@ -567,29 +568,48 @@ private fun DebtSheet(
                         }
                     }
                     Text(
-                        if (isDebtDueToday(dueMillis, System.currentTimeMillis())) {
-                            "امروز"
-                        } else {
-                            JalaliDate.formatJalali(dueMillis)
-                        },
+                        dueMillis?.let { due ->
+                            if (isDebtDueToday(due, System.currentTimeMillis())) "امروز"
+                            else JalaliDate.formatJalali(due)
+                        } ?: "بدون سررسید",
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White
                     )
                 }
             }
+            item { WriterAccountChoicePanel(accountChoice, enabled = !saving && !accountChoice.loading, labelColor = Color.White) }
+            if(validation.isNotEmpty()) item { Text(validation,color=MaterialTheme.colorScheme.error) }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(
                         onClick = onDismiss,
+                        enabled = !saving,
                         modifier = Modifier
                             .weight(1f)
                             .height(56.dp)
                     ) { Text("انصراف") }
                     Button(
-                        onClick = {
-                            val amount = normalizeDigits(amountText).toLongOrNull() ?: 0L
-                            if (person.isNotBlank() && amount > 0) {
-                                onSave(person.trim(), amount, isReceivable, dueMillis)
+                        enabled = !saving && !accountChoice.loading,
+                        onClick = save@{
+                            if(saving || accountChoice.loading)return@save
+                            val amount = normalizeDigits(amountText).toLongOrNull()
+                            val account=accountChoice.selected
+                            validation=when {
+                                person.isBlank() || amount==null || amount<=0L -> "نام و مبلغ معتبر وارد کنید."
+                                account==null -> "حساب مرتبط را انتخاب کنید."
+                                else -> ""
+                            }
+                            if(validation.isNotEmpty() || amount==null || account==null)return@save
+                            val proposed=DebtEntity(draftId,person.trim(),amount,isReceivable,initial?.settled ?: false,account.id,dueMillis)
+                            val reviewed=ReviewedDebtWrite(initial,proposed,account)
+                            saving=true
+                            saveScope.launch {
+                                try {
+                                    val result=onSave(reviewed)
+                                    validation=accountWriterError(result)
+                                    if(result==AccountWriterResult.APPLIED)onDismiss()
+                                    else if(result==AccountWriterResult.ACCOUNT_STALE)accountChoice.reload(repository,restorePrior=false)
+                                } finally { saving=false }
                             }
                         },
                         modifier = Modifier
@@ -599,7 +619,7 @@ private fun DebtSheet(
                             containerColor = DebtPurple,
                             contentColor = Color.White
                         )
-                    ) { Text("ذخیره") }
+                    ) { Text(if(saving)"در حال ذخیره…" else "ذخیره") }
                 }
             }
         }

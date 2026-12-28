@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -127,6 +129,8 @@ import com.polino.app.data.isChequeReminderOverdue
 import com.polino.app.data.isDebtOverdue
 import com.polino.app.data.openChequeRemindersTotal
 import com.polino.app.data.AssetEntity
+import com.polino.app.data.ReviewedAssetWrite
+import com.polino.app.data.AccountWriterResult
 import com.polino.app.data.SmsPatternEntity
 import com.polino.app.data.assetCurrentValue
 import com.polino.app.data.isValidAssetInput
@@ -1509,25 +1513,14 @@ fun ManagementScreen(
     }
 
     if (showDebtDialog) {
-        DebtDialog(
-            accounts = accounts,
+        DebtSheet(
+            initial = null,
+            repository = repository,
             onDismiss = { showDebtDialog = false },
-            onSave = { person, amount, isReceivable, accountId, dueMillis ->
-                scope.launch {
-                    repository.addDebt(
-                        DebtEntity(
-                            id = UUID.randomUUID().toString(),
-                            personName = person,
-                            amount = amount,
-                            isReceivable = isReceivable,
-                            settled = false,
-                            accountId = accountId,
-                            dueMillis = dueMillis
-                        )
-                    )
-                    debts = repository.getDebts()
-                    showDebtDialog = false
-                }
+            onSave = { reviewed ->
+                val result=repository.saveReviewedDebt(reviewed)
+                if(result==AccountWriterResult.APPLIED)runCatching { debts=repository.getDebts() }
+                result
             }
         )
     }
@@ -1732,26 +1725,12 @@ fun ManagementScreen(
 
     if (showAssetDialog) {
         AssetDialog(
-            accounts = accounts,
+            repository = repository,
             onDismiss = { showAssetDialog = false },
-            onSave = { name, type, unit, quantity, buyPrice, currentPrice, accountId, note ->
-                scope.launch {
-                    repository.addAsset(
-                        AssetEntity(
-                            id = UUID.randomUUID().toString(),
-                            name = name,
-                            type = type,
-                            unit = unit,
-                            quantity = quantity,
-                            buyPrice = buyPrice,
-                            currentPrice = currentPrice,
-                            accountId = accountId,
-                            note = note
-                        )
-                    )
-                    assets = repository.getAssets()
-                    showAssetDialog = false
-                }
+            onSave = { reviewed ->
+                val result=repository.saveReviewedAsset(reviewed)
+                if(result==AccountWriterResult.APPLIED)runCatching { assets=repository.getAssets() }
+                result
             }
         )
     }
@@ -1907,100 +1886,6 @@ private fun ChequeReminderDialog(
                     val amount = normalizeDigits(amountText).toLongOrNull() ?: 0L
                     if (title.isNotBlank() && amount > 0) {
                         onSave(title.trim(), amount, dueMillis, note.trim())
-                    }
-                }
-            ) {
-                Text("ذخیره")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("لغو") }
-        }
-    )
-    if (showDatePicker) {
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        datePickerState.selectedDateMillis?.let { dueMillis = it }
-                        showDatePicker = false
-                    }
-                ) {
-                    Text("تأیید")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) { Text("لغو") }
-            }
-        ) {
-            DatePicker(state = datePickerState)
-        }
-    }
-}
-
-@Composable
-private fun DebtDialog(
-    accounts: List<AccountEntity>,
-    onDismiss: () -> Unit,
-    onSave: (person: String, amount: Long, isReceivable: Boolean, accountId: String, dueMillis: Long) -> Unit
-) {
-    var person by remember { mutableStateOf("") }
-    var amountText by remember { mutableStateOf("") }
-    var isReceivable by remember { mutableStateOf(true) }
-    var selectedAccount by remember { mutableStateOf(accounts.firstOrNull()?.id ?: "main") }
-    var dueMillis by remember { mutableStateOf(System.currentTimeMillis()) }
-    var showDatePicker by remember { mutableStateOf(false) }
-    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = dueMillis)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(28.dp),
-        containerColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF1E1438) else MaterialTheme.colorScheme.surface,
-        title = { Text("طلب یا بدهی جدید", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextField(
-                    value = person,
-                    onValueChange = { person = it },
-                    label = { Text("نام شخص") }
-                )
-                TextField(
-                    value = amountText,
-                    onValueChange = { amountText = it },
-                    label = { Text("مبلغ (تومان)") }
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = isReceivable,
-                        onClick = { isReceivable = true },
-                        label = { Text("طلب") }
-                    )
-                    FilterChip(
-                        selected = !isReceivable,
-                        onClick = { isReceivable = false },
-                        label = { Text("بدهی") }
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    accounts.forEach { account ->
-                        FilterChip(
-                            selected = selectedAccount == account.id,
-                            onClick = { selectedAccount = account.id },
-                            label = { Text(account.name) }
-                        )
-                    }
-                }
-                Button(onClick = { showDatePicker = true }) {
-                    Text("سررسید: ${JalaliDate.formatJalali(dueMillis)}")
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val amount = normalizeDigits(amountText).toLongOrNull() ?: 0L
-                    if (person.isNotBlank() && amount > 0) {
-                        onSave(person.trim(), amount, isReceivable, selectedAccount, dueMillis)
                     }
                 }
             ) {
@@ -3081,18 +2966,22 @@ private fun HubStatusChip(text: String, positive: Boolean) {
 
 @Composable
 internal fun AssetDialog(
-    accounts: List<AccountEntity>,
+    repository: TransactionRepository,
     onDismiss: () -> Unit,
-    onSave: (name: String, type: String, unit: String, quantity: Double, buyPrice: Double, currentPrice: Double?, accountId: String, note: String) -> Unit,
+    onSave: suspend (ReviewedAssetWrite) -> AccountWriterResult,
     initial: AssetEntity? = null
 ) {
+    val accountChoice=rememberWriterAccountChoice(repository,initial?.accountId)
+    val draftId=remember(initial?.id){initial?.id ?: UUID.randomUUID().toString()}
+    val saveScope=rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var validation by remember { mutableStateOf("") }
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var type by remember { mutableStateOf(initial?.type ?: "طلا") }
     var unit by remember { mutableStateOf(initial?.unit ?: "گرم") }
     var quantityText by remember { mutableStateOf(initial?.let { formatAssetQuantity(it.quantity) } ?: "") }
     var buyPriceText by remember { mutableStateOf(initial?.let { formatAssetQuantity(it.buyPrice) } ?: "") }
     var currentPriceText by remember { mutableStateOf(initial?.currentPrice?.let { formatAssetQuantity(it) } ?: "") }
-    var selectedAccount by remember { mutableStateOf(initial?.accountId ?: accounts.firstOrNull()?.id ?: "main") }
     var note by remember { mutableStateOf(initial?.note ?: "") }
     val types = listOf("طلا", "ارز", "ارز دیجیتال", "سهام و سایر", "سایر")
     val units = assetUnitsFor(type)
@@ -3101,17 +2990,23 @@ internal fun AssetDialog(
     val buyPrice = normalizeDigits(buyPriceText).toDoubleOrNull()
     val currentPrice = normalizeDigits(currentPriceText).toDoubleOrNull()?.takeIf { it >= 0 }
     val valid = name.isNotBlank() && buyPrice != null &&
-        isValidAssetInput(quantity, buyPrice)
+        isValidAssetInput(quantity, buyPrice) &&
+        quantity.isFinite() && buyPrice.isFinite() &&
+        (currentPriceText.isBlank() || (currentPrice!=null && currentPrice.isFinite()))
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if(!saving)onDismiss() },
         shape = RoundedCornerShape(28.dp),
         containerColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF1E1438) else MaterialTheme.colorScheme.surface,
         title = { Text(if (initial == null) "افزودن دارایی جدید" else "ویرایش دارایی", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 TextField(
                     value = name,
                     onValueChange = { name = it },
+                    enabled = !saving,
                     label = { Text("نام دارایی") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -3124,6 +3019,7 @@ internal fun AssetDialog(
                         quickPicks.forEach { pick ->
                             FilterChip(
                                 selected = name == pick,
+                                enabled = !saving,
                                 onClick = { name = pick },
                                 label = { Text(pick, maxLines = 1, softWrap = false) }
                             )
@@ -3137,6 +3033,7 @@ internal fun AssetDialog(
                     types.take(3).forEach { option ->
                         FilterChip(
                             selected = type == option,
+                            enabled = !saving,
                             onClick = {
                                 type = option
                                 unit = assetUnitsFor(option).first()
@@ -3152,6 +3049,7 @@ internal fun AssetDialog(
                     types.drop(3).forEach { option ->
                         FilterChip(
                             selected = type == option,
+                            enabled = !saving,
                             onClick = {
                                 type = option
                                 unit = assetUnitsFor(option).first()
@@ -3167,6 +3065,7 @@ internal fun AssetDialog(
                     units.forEach { option ->
                         FilterChip(
                             selected = unit == option,
+                            enabled = !saving,
                             onClick = { unit = option },
                             label = { Text(option, maxLines = 1, softWrap = false) }
                         )
@@ -3175,6 +3074,7 @@ internal fun AssetDialog(
                 TextField(
                     value = quantityText,
                     onValueChange = { quantityText = it },
+                    enabled = !saving,
                     label = { Text("مقدار") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -3182,6 +3082,7 @@ internal fun AssetDialog(
                 TextField(
                     value = buyPriceText,
                     onValueChange = { buyPriceText = it },
+                    enabled = !saving,
                     label = { Text("قیمت خرید هر واحد (تومان)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -3189,46 +3090,53 @@ internal fun AssetDialog(
                 TextField(
                     value = currentPriceText,
                     onValueChange = { currentPriceText = it },
+                    enabled = !saving,
                     label = { Text("قیمت روز هر واحد (تومان، اختیاری)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    accounts.forEach { account ->
-                        FilterChip(
-                            selected = selectedAccount == account.id,
-                            onClick = { selectedAccount = account.id },
-                            label = { Text(account.name, maxLines = 1, softWrap = false) }
-                        )
-                    }
-                }
+                WriterAccountChoicePanel(accountChoice, enabled = !saving && !accountChoice.loading)
                 TextField(
                     value = note,
                     onValueChange = { note = it },
+                    enabled = !saving,
                     label = { Text("یادداشت (اختیاری)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if(validation.isNotEmpty()) Text(validation,color=MaterialTheme.colorScheme.error)
             }
         },
         confirmButton = {
             Button(
-                onClick = {
-                    onSave(
-                        name.trim(), type, unit, quantity, buyPrice ?: 0.0,
-                        currentPrice, selectedAccount, note.trim()
-                    )
+                onClick = save@{
+                    if(saving || accountChoice.loading)return@save
+                    val account=accountChoice.selected
+                    if(account==null) {
+                        validation="حساب مرتبط را انتخاب کنید."
+                        return@save
+                    }
+                    val actualBuy=buyPrice
+                    if(actualBuy==null||!valid)return@save
+                    val proposed=AssetEntity(draftId,name.trim(),type,unit,quantity,actualBuy,currentPrice,account.id,note.trim())
+                    val reviewed=ReviewedAssetWrite(initial,proposed,account)
+                    saving=true
+                    saveScope.launch {
+                        try {
+                            val result=onSave(reviewed)
+                            validation=accountWriterError(result)
+                            if(result==AccountWriterResult.APPLIED)onDismiss()
+                            else if(result==AccountWriterResult.ACCOUNT_STALE)accountChoice.reload(repository,restorePrior=false)
+                        } finally { saving=false }
+                    }
                 },
-                enabled = valid
+                enabled = valid && !saving && !accountChoice.loading
             ) {
-                Text("ذخیره")
+                Text(if(saving)"در حال ذخیره…" else "ذخیره")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !saving) {
                 Text("لغو")
             }
         }

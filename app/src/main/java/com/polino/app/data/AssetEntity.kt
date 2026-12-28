@@ -6,6 +6,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Update
 
 /** دارایی سرمایه‌گذاری: طلا، ارز، رمزارز، سهام و سایر. */
 @Entity(tableName = "assets")
@@ -25,6 +26,12 @@ internal data class AssetEntity(
 internal interface AssetDao {
     @Query("SELECT * FROM assets ORDER BY name")
     suspend fun getAll(): List<AssetEntity>
+
+    @Query("SELECT * FROM assets WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): AssetEntity?
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateExisting(item: AssetEntity): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: AssetEntity)

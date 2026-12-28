@@ -8,6 +8,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Update
 
 /**
  * طلب و بدهی به ازای هر شخص. تا وقتی تسویه نشده، در درآمد و هزینه واقعی
@@ -32,6 +33,9 @@ internal interface DebtDao {
 
     @Query("SELECT * FROM debts WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): DebtEntity?
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateExisting(item: DebtEntity): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: DebtEntity)

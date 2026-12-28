@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.polino.app.data.AccountEntity
 import com.polino.app.data.AssetEntity
+import com.polino.app.data.AccountWriterResult
 import com.polino.app.data.TransactionRepository
 import com.polino.app.data.assetCurrentValue
 import com.polino.app.data.portfolioTotals
@@ -388,30 +389,15 @@ internal fun InvestmentsScreen(
 
     if (showDialog) {
         AssetDialog(
-            accounts = accounts,
+            repository = repository,
             onDismiss = {
                 showDialog = false
                 editingAsset = null
             },
-            onSave = { name, type, unit, quantity, buyPrice, currentPrice, accountId, note ->
-                scope.launch {
-                    repository.addAsset(
-                        AssetEntity(
-                            id = editingAsset?.id ?: UUID.randomUUID().toString(),
-                            name = name,
-                            type = type,
-                            unit = unit,
-                            quantity = quantity,
-                            buyPrice = buyPrice,
-                            currentPrice = currentPrice,
-                            accountId = accountId,
-                            note = note
-                        )
-                    )
-                    assets = repository.getAssets()
-                    showDialog = false
-                    editingAsset = null
-                }
+            onSave = { reviewed ->
+                val result=repository.saveReviewedAsset(reviewed)
+                if(result==AccountWriterResult.APPLIED)runCatching { assets=repository.getAssets() }
+                result
             },
             initial = editingAsset
         )

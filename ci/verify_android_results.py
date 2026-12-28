@@ -14,6 +14,7 @@ EXPECTED = {
     "AccountWriterSafetyAndroidTest": (
         "actualNoMainDebtAndGoalNeverCreateOrphanRecords",
         "actualStaleAssetAndGuardedInstallmentKeepPhysicalV4Valid",
+        "physicalReviewedAccountWritersRejectStaleRowsAndSerializeAgainstDeletion",
     ),
     "AccountDeletionSafetyAndroidTest": (
         "actualAccountDeletionDoesNotOrphanReferencesOrSilentlyMoveWithoutReview",

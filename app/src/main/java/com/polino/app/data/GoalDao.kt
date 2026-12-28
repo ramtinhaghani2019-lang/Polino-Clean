@@ -4,12 +4,19 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 
 @Dao
 internal interface GoalDao {
 
     @Query("SELECT * FROM goals ORDER BY name")
     suspend fun getAll(): List<GoalEntity>
+
+    @Query("SELECT * FROM goals WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): GoalEntity?
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateExisting(item: GoalEntity): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: GoalEntity)
