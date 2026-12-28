@@ -14,6 +14,7 @@ EXPECTED = {
     "BudgetReviewedWriteSafetyAndroidTest": (
         "actualReportsBudgetRejectsIndependentSameKeyUpdateOrInsert",
         "actualSmartBudgetRejectsIndependentSameKeyUpdateOrInsert",
+        "physicalReviewedBudgetWriteRejectsStaleRollbackAndConcurrentClaims",
     ),
     "BudgetRawAmountAndroidTest": (
         "actualReportsBudgetRejectsMalformedRawAndPreservesExistingOrNewRows",

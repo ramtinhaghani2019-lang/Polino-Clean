@@ -21,6 +21,11 @@ import com.polino.app.MainActivity
 import com.polino.app.dashboard.JalaliDate
 import com.polino.app.dashboard.money
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import java.util.UUID
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -167,13 +172,33 @@ class BudgetReviewedWriteSafetyAndroidTest {
         locate(hasText(text) and hasClickAction() and modal(),text).assertIsEnabled().performClick()
         composeRule.waitForIdle()
     }
+    private fun revealActualReportsBudgetButtonIfNeeded() {
+        val button=hasText("تعیین بودجه") and hasClickAction()
+        val current=composeRule.onAllNodes(button).fetchSemanticsNodes()
+        if(current.size==1&&runCatching{composeRule.onNode(button).assertIsDisplayed()}.isSuccess)return
+        requireText("گزارش و بودجه").assertIsDisplayed()
+        val list=SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and !modal()
+        val nodes=composeRule.onAllNodes(list,useUnmergedTree=true).fetchSemanticsNodes()
+        assertEquals("Unique actual Reports vertical list",1,nodes.size)
+        val rows=nodes.single().config.getOrNull(SemanticsProperties.CollectionInfo)?.rowCount
+            ?:throw AssertionError(diagnostics("actual Reports list item count"))
+        // Actual Reports source has exactly six items after this budget button.
+        val index=rows-7
+        assertTrue("Actual bounded Reports budget index",index>=0&&index<rows)
+        marker("actual clipped Reports budget one list reveal id=${nodes.single().id} rowCount=$rows index=$index")
+        composeRule.onNode(list,useUnmergedTree=true).assertIsDisplayed().performScrollToIndex(index)
+        composeRule.waitUntil(15000){composeRule.onAllNodes(button).fetchSemanticsNodes().size==1}
+        composeRule.onNode(button).assertIsDisplayed()
+    }
     private fun openReportsBudget(category:String,reviewedLimit:Long?) {
         startup();tap("گزارش‌ها");requireText("گزارش و بودجه")
         observeReviewedBudget(category,reviewedLimit)
+        revealActualReportsBudgetButtonIfNeeded()
         tap("تعیین بودجه")
         // The real current dropdown initially displays one actual category;
         // explicitly open and select the reviewed fixture category each time.
-        val possible=categories.map{it.name}+"سایر"
+        val possible=categories.map{it.name}+"انتخاب دسته‌بندی"
         val current=possible.map{hasText(it)}.reduce{a,b->a or b} and hasClickAction() and modal()
         val currentButton=locate(current,"actual Reports category dropdown")
         marker("actual Reports dropdown opened")
@@ -191,6 +216,10 @@ class BudgetReviewedWriteSafetyAndroidTest {
         modalTap("انتخاب دسته‌بندی")
         modalTap(category)
         locate(hasText(category) and hasClickAction() and modal(),"actual selected SmartBudget $category")
+    }
+    private fun verifyPriorLabel(limit:Long?) {
+        val expected=if(limit==null)"برای این دسته بودجه‌ای ثبت نشده است." else "سقف ثبت‌شده: ${money(limit)}"
+        locate(hasText(expected) and modal(),"actual exact reviewed budget prior").assertIsDisplayed()
     }
     private fun verifySameSelectedCategory(smart:Boolean,category:String) {
         val match=hasText(category) and hasClickAction() and modal()
@@ -285,6 +314,18 @@ class BudgetReviewedWriteSafetyAndroidTest {
             Case(existing.name,3456L,null),Case(validNew.name,4567L,null))
         try {
             seed(db,independent)
+            if(!smart)ActivityScenario.launch(MainActivity::class.java).use {
+                startup();tap("گزارش‌ها");requireText("گزارش و بودجه")
+                revealActualReportsBudgetButtonIfNeeded();tap("تعیین بودجه")
+                locate(hasText("انتخاب دسته‌بندی") and hasClickAction() and modal(),"actual unselected Reports category")
+                assertEquals("99",attemptRaw(false,"99"))
+                val before=repository.captureManualBackupV4(independent);assertValid(before)
+                modalTap("ذخیره")
+                locate(hasText("دسته را انتخاب کنید.") and modal(),"actual no-category budget error").assertIsDisplayed()
+                assertEquals("99",readRaw(false));assertEquals(before,repository.captureManualBackupV4(independent))
+                marker("actual Reports explicit no-category Save blocked; raw retained and V4 unchanged")
+                modalTap("انصراف")
+            }
             for(case in cases){
                 ActivityScenario.launch(MainActivity::class.java).use {
                     val initial=repository.captureManualBackupV4(independent);assertValid(initial)
@@ -295,6 +336,7 @@ class BudgetReviewedWriteSafetyAndroidTest {
                     else openReportsBudget(case.category,old?.limitAmount)
                     assertEquals(case.draft.toString(),attemptRaw(smart,case.draft.toString()))
                     verifySameSelectedCategory(smart,case.category)
+                    verifyPriorLabel(old?.limitAmount)
                     val reviewed=repository.captureManualBackupV4(independent);assertValid(reviewed)
                     assertEquals(old,reviewed.legacy.budgets.singleOrNull{sameKey(it,case.category)})
                     // No fixture mutation before real visible review/draft.
@@ -324,9 +366,26 @@ class BudgetReviewedWriteSafetyAndroidTest {
                         if(dismissed)problems.add("stale reviewed key '${case.category}' dismissed editor without explicit latest review")
                         else {
                             locate(hasText(staleError) and modal(),"actual stale budget validation").assertIsDisplayed()
+                            assertEquals(authoritative,after)
                             assertEquals(case.draft.toString(),readRaw(smart))
                             verifySameSelectedCategory(smart,case.category)
-                            modalTap("انصراف")
+                            locate(hasText("ذخیره") and hasClickAction() and modal(),"actual stale Save").assertIsNotEnabled()
+                            assertEquals(authoritative,repository.captureManualBackupV4(independent))
+                            marker("actual stale repeated Save unavailable; authoritative unchanged")
+                            modalTap("بررسی دوباره")
+                            verifyPriorLabel(case.independent)
+                            assertEquals(case.draft.toString(),readRaw(smart))
+                            verifySameSelectedCategory(smart,case.category)
+                            locate(hasText("ذخیره") and hasClickAction() and modal(),"actual re-reviewed Save").assertIsEnabled()
+                            assertEquals(authoritative,repository.captureManualBackupV4(independent))
+                            marker("actual explicit latest review displayed ${case.independent}; no write until separate Save")
+                            modalTap("ذخیره");assertTrue(awaitOutcome())
+                            val corrected=repository.captureManualBackupV4(independent)
+                            val expectedRows=authoritative.legacy.budgets.filterNot{sameKey(it,case.category)}+
+                                BudgetEntity(ym,case.category,case.draft)
+                            assertEquals(withBudgets(authoritative,expectedRows),corrected)
+                            assertValid(corrected)
+                            marker("actual separate reviewed budget Save persisted ${case.draft} exactly")
                         }
                     } else {
                         assertTrue("Ordinary explicitly reviewed save closes real form",dismissed)
@@ -346,4 +405,97 @@ class BudgetReviewedWriteSafetyAndroidTest {
 
     @Test fun actualReportsBudgetRejectsIndependentSameKeyUpdateOrInsert()=runBlocking {auditActualRoute(false)}
     @Test fun actualSmartBudgetRejectsIndependentSameKeyUpdateOrInsert()=runBlocking {auditActualRoute(true)}
+    @Test fun physicalReviewedBudgetWriteRejectsStaleRollbackAndConcurrentClaims()=runBlocking {
+        val ctx=context()
+        val name="fixture-budget-reviewed-${UUID.randomUUID()}"
+        val first=Room.databaseBuilder(ctx,BudgetDatabase::class.java,name).build()
+        val second=Room.databaseBuilder(ctx,BudgetDatabase::class.java,name).build()
+        try {
+            val dao=first.budgetDao()
+            val old=BudgetEntity("1405-10","Fixture physical existing",789L)
+            val unrelated=BudgetEntity("1405-09","Fixture physical sentinel",4321L)
+            val missing=BudgetEntity("1405-10","Fixture physical absent",8002L)
+            dao.upsert(old);dao.upsert(unrelated)
+            assertEquals(BudgetWriteResult.INVALID,saveReviewedBudget(first,ReviewedBudgetWrite(old,old.copy(limitAmount=0))))
+            assertEquals(BudgetWriteResult.INVALID,saveReviewedBudget(first,ReviewedBudgetWrite(old,missing)))
+            second.budgetDao().upsert(old.copy(limitAmount=9001))
+            val authoritative=snapshotBudgetsV3(second)
+            assertEquals(BudgetWriteResult.STALE,saveReviewedBudget(first,ReviewedBudgetWrite(old,old.copy(limitAmount=1234))))
+            assertEquals(authoritative,snapshotBudgetsV3(first))
+            second.budgetDao().upsert(missing)
+            val inserted=snapshotBudgetsV3(first)
+            assertEquals(BudgetWriteResult.STALE,saveReviewedBudget(second,ReviewedBudgetWrite(null,missing.copy(limitAmount=2345))))
+            assertEquals(inserted,snapshotBudgetsV3(second))
+
+            // A late SQLite failure after attempted dependent synthetic update
+            // must roll back both rows, with no silent replacement or residue.
+            val current=dao.getByKey(old.yearMonth,old.category)!!
+            val beforeLate=snapshotBudgetsV3(first)
+            first.openHelper.writableDatabase.execSQL("""
+                CREATE TRIGGER fixture_budget_late_update AFTER UPDATE ON budgets
+                WHEN NEW.category = 'Fixture physical existing' AND NEW.limitAmount = 9999
+                BEGIN
+                    UPDATE budgets SET limitAmount = 1 WHERE category = 'Fixture physical sentinel';
+                    SELECT RAISE(ABORT,'fixture late budget update failure');
+                END
+            """.trimIndent())
+            try {
+                assertEquals(BudgetWriteResult.FAILED,saveReviewedBudget(first,ReviewedBudgetWrite(current,current.copy(limitAmount=9999))))
+                assertEquals(beforeLate,snapshotBudgetsV3(second))
+            }finally{first.openHelper.writableDatabase.execSQL("DROP TRIGGER fixture_budget_late_update")}
+            val newRow=BudgetEntity("1405-10","Fixture physical late insert",7777L)
+            first.openHelper.writableDatabase.execSQL("""
+                CREATE TRIGGER fixture_budget_late_insert AFTER INSERT ON budgets
+                WHEN NEW.category = 'Fixture physical late insert'
+                BEGIN
+                    UPDATE budgets SET limitAmount = 2 WHERE category = 'Fixture physical sentinel';
+                    SELECT RAISE(ABORT,'fixture late budget insert failure');
+                END
+            """.trimIndent())
+            try {
+                assertEquals(BudgetWriteResult.FAILED,saveReviewedBudget(first,ReviewedBudgetWrite(null,newRow)))
+                assertEquals(beforeLate,snapshotBudgetsV3(second))
+            }finally{first.openHelper.writableDatabase.execSQL("DROP TRIGGER fixture_budget_late_insert")}
+
+            repeat(4){i->
+                val key=BudgetEntity("1405-10","Fixture concurrent existing $i",10L)
+                dao.upsert(key)
+                val before=snapshotBudgetsV3(first)
+                val gate=CompletableDeferred<Unit>()
+                val results=coroutineScope {
+                    val a=async(Dispatchers.IO){gate.await();saveReviewedBudget(first,ReviewedBudgetWrite(key,key.copy(limitAmount=11)))}
+                    val b=async(Dispatchers.IO){gate.await();saveReviewedBudget(second,ReviewedBudgetWrite(key,key.copy(limitAmount=12)))}
+                    gate.complete(Unit);listOf(a.await(),b.await())
+                }
+                assertEquals(1,results.count{it==BudgetWriteResult.APPLIED})
+                assertEquals(1,results.count{it==BudgetWriteResult.STALE})
+                val after=snapshotBudgetsV3(second)
+                val winner=after.single{it.category==key.category&&it.yearMonth==key.yearMonth}
+                assertTrue(winner.limitAmount in 11L..12L)
+                assertEquals(before,after.map{if(it.category==key.category&&it.yearMonth==key.yearMonth)key else it})
+                marker("physical concurrent existing budget $i results=$results winner=${winner.limitAmount}")
+
+                val absent=BudgetEntity("1405-10","Fixture concurrent absent $i",21L)
+                val beforeAbsent=snapshotBudgetsV3(first)
+                val start=CompletableDeferred<Unit>()
+                val creates=coroutineScope {
+                    val a=async(Dispatchers.IO){start.await();saveReviewedBudget(first,ReviewedBudgetWrite(null,absent))}
+                    val b=async(Dispatchers.IO){start.await();saveReviewedBudget(second,ReviewedBudgetWrite(null,absent.copy(limitAmount=22)))}
+                    start.complete(Unit);listOf(a.await(),b.await())
+                }
+                assertEquals(1,creates.count{it==BudgetWriteResult.APPLIED})
+                assertEquals(1,creates.count{it==BudgetWriteResult.STALE})
+                val created=snapshotBudgetsV3(second)
+                val insertedWinner=created.single{it.category==absent.category&&it.yearMonth==absent.yearMonth}
+                assertTrue(insertedWinner.limitAmount in 21L..22L)
+                assertEquals(beforeAbsent,created.filterNot{it.category==absent.category&&it.yearMonth==absent.yearMonth})
+                marker("physical concurrent absent budget $i results=$creates winner=${insertedWinner.limitAmount}")
+            }
+            assertEquals(unrelated,dao.getByKey(unrelated.yearMonth,unrelated.category))
+            marker("physical reviewed budget stale, late update/insert rollback, 8 races and unrelated rows exact")
+        }finally{
+            first.close();second.close();ctx.deleteDatabase(name)
+        }
+    }
+
 }

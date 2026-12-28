@@ -68,7 +68,8 @@ import androidx.compose.ui.unit.dp
 import com.polino.app.data.AccountEntity
 import com.polino.app.data.BudgetEntity
 import com.polino.app.data.BudgetRepository
-import com.polino.app.data.parseManualEntryAmount
+import com.polino.app.data.BudgetWriteResult
+import com.polino.app.data.ReviewedBudgetWrite
 import com.polino.app.data.CategoryEntity
 import com.polino.app.data.DebtEntity
 import com.polino.app.data.expenseCategoryNames
@@ -629,14 +630,26 @@ fun ReportsScreen(onBack: () -> Unit) {
     }
 
     if (showBudgetDialog) {
+        val reviewedMonth=remember { selectedYearMonth }
+        val reviewedBudgets=remember { budgets.toList() }
         BudgetDialog(
             expenseCategories = expenseCategoryNames(categories),
+            month=reviewedMonth,
+            reviewedBudgets=reviewedBudgets,
             onDismiss = { showBudgetDialog = false },
-            onSave = { category, limit ->
+            onReview = { key -> budgetRepository.currentReviewedBudget(reviewedMonth,key) },
+            onSave = { input -> budgetRepository.writeReviewedBudget(input) },
+            onApplied = { row ->
+                // Commit already succeeded; the actual dialog closes before any
+                // best-effort refresh, which cannot turn success into a retry.
+                if(selectedYearMonth==row.yearMonth)budgets=budgets.filterNot{it.yearMonth==row.yearMonth&&it.category==row.category}+row
+                showBudgetDialog=false
                 scope.launch {
-                    budgetRepository.setBudget(selectedYearMonth, category, limit)
-                    budgets = budgetRepository.getBudgets(selectedYearMonth)
-                    showBudgetDialog = false
+                    try {
+                        val refreshed=budgetRepository.getBudgets(row.yearMonth)
+                        if(selectedYearMonth==row.yearMonth)budgets=refreshed
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){error="بودجه ذخیره شد؛ تازه‌سازی فهرست ناموفق بود."}
                 }
             }
         )
@@ -680,16 +693,20 @@ fun ReportsScreen(onBack: () -> Unit) {
 @Composable
 private fun BudgetDialog(
     expenseCategories: List<String>,
+    month:String,
+    reviewedBudgets:List<BudgetEntity>,
     onDismiss: () -> Unit,
-    onSave: (category: String, limit: Long) -> Unit
+    onReview:suspend (String)->BudgetEntity?,
+    onSave:suspend (ReviewedBudgetWrite)->BudgetWriteResult,
+    onApplied:(BudgetEntity)->Unit
 ) {
-    var category by remember { mutableStateOf(expenseCategories.firstOrNull() ?: "سایر") }
+    val draft=remember { BudgetReviewDraft(month,reviewedBudgets) }
+    val scope=rememberCoroutineScope()
     var amount by remember { mutableStateOf("") }
     var categoryExpanded by remember { mutableStateOf(false) }
-    var validation by remember { mutableStateOf("") }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {if(!draft.busy)onDismiss()},
         shape = RoundedCornerShape(28.dp),
         containerColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF1E1438) else MaterialTheme.colorScheme.surface,
         title = { Text("تعیین بودجه", fontWeight = FontWeight.Bold) },
@@ -698,46 +715,48 @@ private fun BudgetDialog(
                 Box {
                     OutlinedButton(
                         onClick = { categoryExpanded = true },
+                        enabled=draft.canChoose,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(category)
+                        Text(draft.category?:"انتخاب دسته‌بندی")
                     }
                     DropdownMenu(
-                        expanded = categoryExpanded,
+                        expanded = categoryExpanded && draft.canChoose,
                         onDismissRequest = { categoryExpanded = false }
                     ) {
                         expenseCategories.forEach { item ->
                             DropdownMenuItem(
                                 text = { Text(item) },
-                                onClick = { category = item; categoryExpanded = false }
+                                onClick = { draft.select(item); categoryExpanded = false }
                             )
                         }
                     }
                 }
+                Text(draft.priorText)
                 OutlinedTextField(
                     value = amount,
                     onValueChange = { newAmount -> amount = newAmount },
+                    enabled=!draft.busy,
                     label = { Text("سقف بودجه به تومان") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true
                 )
-                if (validation.isNotEmpty()) {
-                    Text(validation, color = MaterialTheme.colorScheme.error)
+                if (draft.validation.isNotEmpty()) {
+                    Text(draft.validation, color = MaterialTheme.colorScheme.error)
+                }
+                if(draft.stale) {
+                    OutlinedButton(onClick={scope.refreshBudgetDraft(draft,onReview)},enabled=!draft.busy,
+                        modifier=Modifier.fillMaxWidth()) {Text(if(draft.reviewing)"در حال بررسی…" else "بررسی دوباره")}
                 }
             }
         },
         confirmButton = {
-            Button(onClick = {
-                val value = parseManualEntryAmount(amount)
-                if (value == null || value <= 0L) {
-                    validation = "مبلغ معتبر وارد کنید."
-                } else {
-                    onSave(category, value)
-                }
-            }) { Text("ذخیره") }
+            Button(onClick = {scope.submitBudgetDraft(draft,amount,onSave,onApplied)},enabled=draft.canSave) {
+                Text(if(draft.saving)"در حال ذخیره…" else "ذخیره")
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("انصراف") }
+            TextButton(onClick = onDismiss,enabled=!draft.busy) { Text("انصراف") }
         }
     )
 }

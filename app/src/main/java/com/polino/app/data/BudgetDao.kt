@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 
 @Dao
 internal interface BudgetDao {
@@ -16,6 +17,15 @@ internal interface BudgetDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: BudgetEntity)
+
+    @Query("SELECT * FROM budgets WHERE yearMonth = :yearMonth AND category = :category")
+    suspend fun getByKey(yearMonth:String,category:String):BudgetEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertReviewed(item:BudgetEntity)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateReviewed(item:BudgetEntity):Int
 
     @Query("DELETE FROM budgets WHERE yearMonth = :yearMonth AND category = :category")
     suspend fun delete(yearMonth: String, category: String)

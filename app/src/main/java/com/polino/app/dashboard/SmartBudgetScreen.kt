@@ -44,7 +44,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.polino.app.data.BudgetEntity
 import com.polino.app.data.BudgetRepository
-import com.polino.app.data.parseManualEntryAmount
+import com.polino.app.data.BudgetWriteResult
+import com.polino.app.data.ReviewedBudgetWrite
 import com.polino.app.data.CategoryEntity
 import com.polino.app.data.MoneyTransaction
 import com.polino.app.data.TransactionRepository
@@ -84,6 +85,7 @@ fun SmartBudgetScreen(onBack: () -> Unit) {
     var categories by remember { mutableStateOf<List<CategoryEntity>>(emptyList()) }
     var selectedYearMonth by remember { mutableStateOf(JalaliDate.currentJalaliYearMonth()) }
     var showDialog by remember { mutableStateOf(false) }
+    var budgetRefreshNotice by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         runCatching {
@@ -218,6 +220,7 @@ fun SmartBudgetScreen(onBack: () -> Unit) {
                 }
             }
             item {
+                if(budgetRefreshNotice.isNotEmpty())Text(budgetRefreshNotice,color=MaterialTheme.colorScheme.error)
                 Button(
                     onClick = { showDialog = true },
                     modifier = Modifier
@@ -239,15 +242,26 @@ fun SmartBudgetScreen(onBack: () -> Unit) {
     }
 
     if (showDialog) {
+        val reviewedMonth=remember { selectedYearMonth }
+        val reviewedBudgets=remember { budgets.toList() }
         SmartBudgetSheet(
             allCategories = allBudgetCategoryNames(categories),
-            monthDisplay = JalaliDate.jalaliMonthDisplay(selectedYearMonth),
+            monthDisplay = JalaliDate.jalaliMonthDisplay(reviewedMonth),
+            month=reviewedMonth,
+            reviewedBudgets=reviewedBudgets,
             onDismiss = { showDialog = false },
-            onSave = { category, limit ->
+            onReview = { key -> budgetRepository.currentReviewedBudget(reviewedMonth,key) },
+            onSave = { input -> budgetRepository.writeReviewedBudget(input) },
+            onApplied = { row ->
+                if(selectedYearMonth==row.yearMonth)budgets=budgets.filterNot{it.yearMonth==row.yearMonth&&it.category==row.category}+row
+                showDialog=false
+                budgetRefreshNotice=""
                 scope.launch {
-                    budgetRepository.setBudget(selectedYearMonth, category, limit)
-                    budgets = budgetRepository.getBudgets(selectedYearMonth)
-                    showDialog = false
+                    try {
+                        val refreshed=budgetRepository.getBudgets(row.yearMonth)
+                        if(selectedYearMonth==row.yearMonth)budgets=refreshed
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){budgetRefreshNotice="بودجه ذخیره شد؛ تازه‌سازی فهرست ناموفق بود."}
                 }
             }
         )
@@ -357,17 +371,21 @@ private fun BudgetDonutIcon() {
 private fun SmartBudgetSheet(
     allCategories: List<String>,
     monthDisplay: String,
+    month:String,
+    reviewedBudgets:List<BudgetEntity>,
     onDismiss: () -> Unit,
-    onSave: (category: String, limit: Long) -> Unit
+    onReview:suspend (String)->BudgetEntity?,
+    onSave:suspend (ReviewedBudgetWrite)->BudgetWriteResult,
+    onApplied:(BudgetEntity)->Unit
 ) {
-    var category by remember { mutableStateOf<String?>(null) }
+    val draft=remember { BudgetReviewDraft(month,reviewedBudgets) }
+    val scope=rememberCoroutineScope()
     var amount by remember { mutableStateOf("") }
     var showPicker by remember { mutableStateOf(false) }
-    var validation by remember { mutableStateOf("") }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {if(!draft.busy)onDismiss()},
         sheetState = sheetState,
         containerColor = Color(0xFF1E1438)
     ) {
@@ -407,7 +425,7 @@ private fun SmartBudgetSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    category = name
+                                    draft.select(name)
                                     showPicker = false
                                 }
                                 .padding(vertical = 14.dp),
@@ -438,7 +456,7 @@ private fun SmartBudgetSheet(
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                             color = Color.White
                         )
-                        IconButton(onClick = onDismiss) {
+                        IconButton(onClick = onDismiss,enabled=!draft.busy) {
                             Icon(Icons.Default.Close, contentDescription = "بستن", tint = Color.White)
                         }
                     }
@@ -467,14 +485,18 @@ private fun SmartBudgetSheet(
                     }
                 }
                 item {
-                    OutlinedButton(
-                        onClick = { showPicker = true },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            category ?: "انتخاب دسته‌بندی",
-                            color = if (category == null) Color(0xFFB3ACD6) else Color.White
-                        )
+                    Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { showPicker = true },
+                            enabled=draft.canChoose,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                draft.category ?: "انتخاب دسته‌بندی",
+                                color = if (draft.category == null) Color(0xFFB3ACD6) else Color.White
+                            )
+                        }
+                        Text(draft.priorText,color=Color(0xFFB3ACD6))
                     }
                 }
                 item {
@@ -504,35 +526,35 @@ private fun SmartBudgetSheet(
                     OutlinedTextField(
                         value = amount,
                         onValueChange = { newAmount -> amount = newAmount },
+                        enabled=!draft.busy,
                         suffix = { Text("تومان", color = Color(0xFFA855F7)) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                if (validation.isNotEmpty()) {
+                if (draft.validation.isNotEmpty()) {
                     item {
-                        Text(validation, color = MaterialTheme.colorScheme.error)
+                        Text(draft.validation, color = MaterialTheme.colorScheme.error)
+                        if(draft.stale) {
+                            OutlinedButton(onClick={scope.refreshBudgetDraft(draft,onReview)},enabled=!draft.busy,
+                                modifier=Modifier.fillMaxWidth()) {Text(if(draft.reviewing)"در حال بررسی…" else "بررسی دوباره")}
+                        }
                     }
                 }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedButton(
                             onClick = onDismiss,
+                            enabled=!draft.busy,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(56.dp),
                             shape = RoundedCornerShape(28.dp)
                         ) { Text("انصراف") }
                         Button(
-                            onClick = {
-                                val value = parseManualEntryAmount(amount)
-                                when {
-                                    category == null -> validation = "دسته را انتخاب کنید."
-                                    value == null || value <= 0L -> validation = "مبلغ معتبر وارد کنید."
-                                    else -> onSave(category!!, value)
-                                }
-                            },
+                            onClick = {scope.submitBudgetDraft(draft,amount,onSave,onApplied)},
+                            enabled=draft.canSave,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(56.dp),
@@ -541,7 +563,7 @@ private fun SmartBudgetSheet(
                                 containerColor = Color(0xFFA855F7),
                                 contentColor = Color.White
                             )
-                        ) { Text("ذخیره") }
+                        ) { Text(if(draft.saving)"در حال ذخیره…" else "ذخیره") }
                     }
                 }
             }

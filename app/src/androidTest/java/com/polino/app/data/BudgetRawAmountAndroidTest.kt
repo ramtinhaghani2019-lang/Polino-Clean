@@ -156,7 +156,7 @@ class BudgetRawAmountAndroidTest {
         tap("تعیین بودجه")
         // The real current dropdown initially displays one actual category;
         // explicitly open and select the reviewed fixture category each time.
-        val possible=categories.map{it.name}+"سایر"
+        val possible=categories.map{it.name}+"انتخاب دسته‌بندی"
         val current=possible.map{hasText(it)}.reduce{a,b->a or b} and hasClickAction() and modal()
         val currentButton=locate(current,"actual Reports category dropdown")
         marker("actual Reports dropdown opened")
