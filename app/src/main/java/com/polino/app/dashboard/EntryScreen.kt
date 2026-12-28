@@ -68,6 +68,12 @@ import com.polino.app.data.TransactionRepository
 import com.polino.app.data.CategoryType
 import com.polino.app.data.mainCategories
 import com.polino.app.data.subcategoriesOf
+import com.polino.app.data.FALLBACK_CATEGORY
+import com.polino.app.data.ManualEntrySaveResult
+import com.polino.app.data.ReviewedManualEntry
+import com.polino.app.data.isManualCategoryAvailable
+import com.polino.app.data.parseManualEntryAmount
+import kotlinx.coroutines.CancellationException
 import java.text.NumberFormat
 import java.util.Locale
 import java.util.UUID
@@ -91,7 +97,7 @@ fun EntryScreen(
     var categories by remember { mutableStateOf<List<CategoryEntity>>(emptyList()) }
     var isExpense by remember { mutableStateOf(true) }
     var amountText by remember { mutableStateOf(initialAmount) }
-    var selectedAccountId by remember { mutableStateOf("main") }
+    var selectedAccountId by remember { mutableStateOf<String?>(null) }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var title by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
@@ -103,30 +109,46 @@ fun EntryScreen(
     var extraInfoExpanded by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val draftId = remember { UUID.randomUUID().toString() }
+    var saving by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
+    var loadingChoices by remember { mutableStateOf(true) }
+    fun canEdit() = !saving && !saved
+    suspend fun refreshChoices() {
+        loadingChoices = true
+        try {
+            val choices = repository.readManualEntryChoices()
+            accounts = choices.accounts
+            categories = choices.categories
+        } catch(e: CancellationException) {
+            throw e
+        } catch(_: Exception) {
+            accounts = emptyList()
+            categories = emptyList()
+            if(error.isEmpty()) error = "خواندن حساب‌ها و دسته‌ها ناموفق بود. دوباره تلاش کنید."
+        } finally { loadingChoices = false }
+    }
 
     LaunchedEffect(Unit) {
-        accounts = runCatching { repository.getAccounts() }.getOrDefault(emptyList())
-        categories = runCatching { repository.getCategories() }.getOrDefault(emptyList())
+        refreshChoices()
         recentTransactions = runCatching { repository.getAll() }.getOrDefault(emptyList())
     }
     val pickedType = if (isExpense) CategoryType.EXPENSE else CategoryType.INCOME
     val groupedCategories: List<Pair<CategoryEntity, List<CategoryEntity>>> =
-        mainCategories(categories, pickedType).map { main ->
-            main to subcategoriesOf(categories, main.name)
-        }
+        (mainCategories(categories, pickedType) + categories.filter { it.name == FALLBACK_CATEGORY })
+            .distinctBy { it.name }
+            .filter { isManualCategoryAvailable(it,categories,!isExpense) }
+            .map { main -> main to subcategoriesOf(categories, main.name)
+                .filter { isManualCategoryAvailable(it,categories,!isExpense) } }
     val categoryNames = groupedCategories.flatMap { (main, subs) ->
         listOf(main.name) + subs.map { it.name }
     }
-    LaunchedEffect(isExpense, categories) {
-        if (selectedCategory == null || selectedCategory !in categoryNames) {
-            selectedCategory = categoryNames.firstOrNull()
-        }
-    }
-    val suggestions = remember(recentTransactions, isExpense) {
+    val suggestions = remember(recentTransactions, isExpense, categoryNames) {
         deriveEntrySuggestions(recentTransactions, income = !isExpense)
+            .filter { it.category in categoryNames }
     }
 
-    val amount = amountText.toLongOrNull() ?: 0L
+    val amount = parseManualEntryAmount(amountText)
     val datePickerState = rememberDatePickerState(initialSelectedDateMillis = dateMillis)
     if (showDatePicker) {
         DatePickerDialog(
@@ -134,7 +156,7 @@ fun EntryScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        datePickerState.selectedDateMillis?.let { dateMillis = it }
+                        if(canEdit()) datePickerState.selectedDateMillis?.let { dateMillis = it }
                         showDatePicker = false
                     }
                 ) { Text("تأیید") }
@@ -148,7 +170,7 @@ fun EntryScreen(
     }
 
     fun appendDigits(digits: String) {
-        if (amountText.length + digits.length <= 12) amountText += digits
+        if (canEdit() && amountText.length + digits.length <= 19) amountText += digits
     }
 
     // مرحله ۱۱۲: ثبت تراکنش شیت پایینی است مثل پرگار («ثبت سریع تراکنش»)؛
@@ -156,7 +178,7 @@ fun EntryScreen(
     // دسته کشویی را خود شیت می‌کشد؛ رنگ شیت همان قرارداد CalculatorSheet است.
     val isDarkSheet = MaterialTheme.colorScheme.background.luminance() < 0.5f
     ModalBottomSheet(
-        onDismissRequest = onBack,
+        onDismissRequest = { if(canEdit()) onBack() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = if (isDarkSheet) Color(0xFF1E1438) else MaterialTheme.colorScheme.surface
     ) {
@@ -174,7 +196,7 @@ fun EntryScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = onBack) {
+                IconButton(onClick = { if(canEdit()) onBack() }, enabled = canEdit()) {
                     Icon(
                         Icons.Default.Close,
                         contentDescription = "بستن",
@@ -188,7 +210,7 @@ fun EntryScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (isExpense) {
                     Button(
-                        onClick = { isExpense = true },
+                        onClick = { if(canEdit() && !isExpense) { isExpense = true; selectedCategory = null } },
                         modifier = Modifier.weight(1f).height(36.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = EntryRed,
@@ -197,13 +219,13 @@ fun EntryScreen(
                     ) { Text("هزینه ↓") }
                 } else {
                     OutlinedButton(
-                        onClick = { isExpense = true },
+                        onClick = { if(canEdit() && !isExpense) { isExpense = true; selectedCategory = null } },
                         modifier = Modifier.weight(1f).height(36.dp)
                     ) { Text("هزینه ↓") }
                 }
                 if (!isExpense) {
                     Button(
-                        onClick = { isExpense = false },
+                        onClick = { if(canEdit() && isExpense) { isExpense = false; selectedCategory = null } },
                         modifier = Modifier.weight(1f).height(36.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = EntryGreen,
@@ -212,7 +234,7 @@ fun EntryScreen(
                     ) { Text("درآمد ↑") }
                 } else {
                     OutlinedButton(
-                        onClick = { isExpense = false },
+                        onClick = { if(canEdit() && isExpense) { isExpense = false; selectedCategory = null } },
                         modifier = Modifier.weight(1f).height(36.dp)
                     ) { Text("درآمد ↑") }
                 }
@@ -286,7 +308,8 @@ fun EntryScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            NumberFormat.getIntegerInstance(Locale("fa", "IR")).format(amount),
+                            amount?.let { NumberFormat.getIntegerInstance(Locale("fa", "IR")).format(it) }
+                                ?: amountText.ifBlank { "۰" },
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                             color = Color.White
                         )
@@ -324,7 +347,7 @@ fun EntryScreen(
                             row.forEach { key ->
                                 if (key == null) {
                                     Button(
-                                        onClick = { amountText = amountText.dropLast(1) },
+                                        onClick = { if(canEdit()) amountText = amountText.dropLast(1) },
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(64.dp),
@@ -369,6 +392,11 @@ fun EntryScreen(
             }
         }
         item {
+            if(loadingChoices) Text("در حال خواندن حساب‌ها و دسته‌ها…")
+            if(!loadingChoices && (accounts.isEmpty() || categories.isEmpty())) {
+                Text("حساب و دسته باید قبلاً تعریف شده باشند.")
+                TextButton(onClick = { if(canEdit() && !loadingChoices) scope.launch { refreshChoices() } }) { Text("تازه‌سازی حساب‌ها و دسته‌ها") }
+            }
             Text("انتخاب حساب بانکی", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(12.dp))
             Row(
@@ -380,7 +408,7 @@ fun EntryScreen(
                     // انتخاب‌شده بنفش پررنگ، بقیه تیره با حاشیه.
                     val selectedAccount = selectedAccountId == account.id
                     Surface(
-                        onClick = { selectedAccountId = account.id },
+                        onClick = { if(canEdit()) { selectedAccountId = account.id; error = "" } },
                         shape = RoundedCornerShape(16.dp),
                         color = if (selectedAccount) EntryGold else Color(0xFF2A2150),
                         border = if (selectedAccount) null else BorderStroke(1.dp, Color(0xFF3D3368))
@@ -439,9 +467,11 @@ fun EntryScreen(
                         FilterChip(
                             selected = selectedCategory == suggestion.category,
                             onClick = {
-                                selectedCategory = suggestion.category
-                                amountText = suggestion.amount.toString()
-                                error = ""
+                                if(canEdit()) {
+                                    selectedCategory = suggestion.category
+                                    amountText = suggestion.amount.toString()
+                                    error = ""
+                                }
                             },
                             // مرحله ۱۱۲: چیپ پیشنهاد فقط آیکون + برچسب است مثل پرگار؛
                             // مبلغ نمایش داده نمی‌شود، ولی با زدن چیپ همان‌طور پر می‌شود.
@@ -471,7 +501,7 @@ fun EntryScreen(
                         ) {
                             FilterChip(
                                 selected = selectedCategory == main.name,
-                                onClick = { selectedCategory = main.name },
+                                onClick = { if(canEdit()) { selectedCategory = main.name; error = "" } },
                                 label = { Text(main.name) },
                                 leadingIcon = {
                                     Icon(categoryIconFor(main), contentDescription = null)
@@ -484,7 +514,7 @@ fun EntryScreen(
                             subs.forEach { sub ->
                                 FilterChip(
                                     selected = selectedCategory == sub.name,
-                                    onClick = { selectedCategory = sub.name },
+                                    onClick = { if(canEdit()) { selectedCategory = sub.name; error = "" } },
                                     label = { Text(sub.name) },
                                     leadingIcon = {
                                         Icon(categoryIconFor(sub), contentDescription = null)
@@ -532,21 +562,21 @@ fun EntryScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = title,
-                    onValueChange = { title = it },
+                    onValueChange = { if(canEdit()) title = it },
                     label = { Text("عنوان (اختیاری؛ خالی = نام دسته)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = note,
-                    onValueChange = { note = it },
+                    onValueChange = { if(canEdit()) note = it },
                     label = { Text("توضیحات یا بابت (اختیاری)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = store,
-                    onValueChange = { store = it },
+                    onValueChange = { if(canEdit()) store = it },
                     label = { Text("فروشگاه/مبدأ (اختیاری)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -557,7 +587,7 @@ fun EntryScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("تاریخ تراکنش: ${JalaliDate.formatJalali(dateMillis)}", color = MaterialTheme.colorScheme.onSurface)
-                    TextButton(onClick = { showDatePicker = true }) { Text("تغییر تاریخ") }
+                    TextButton(onClick = { if(canEdit()) showDatePicker = true }) { Text("تغییر تاریخ") }
                 }
             }
             }
@@ -568,34 +598,60 @@ fun EntryScreen(
         item {
             Button(
                 onClick = {
-                    val category = selectedCategory
-                    when {
-                        amount <= 0L -> error = "مبلغ را وارد کنید."
-                        category == null -> error = "دسته را انتخاب کنید."
-                        else -> {
-                            error = ""
-                            scope.launch {
-                                val ok = runCatching {
-                                    repository.upsert(
-                                        MoneyTransaction(
-                                            id = UUID.randomUUID().toString(),
-                                            title = title.ifBlank { category },
-                                            amount = amount,
-                                            income = !isExpense,
-                                            category = category,
-                                            dateMillis = dateMillis,
-                                            accountId = selectedAccountId,
-                                            note = note,
-                                            store = store.trim()
-                                        )
-                                    )
-                                }.isSuccess
-                                if (ok) onSaved()
-                                else error = "ذخیره اطلاعات ناموفق بود. دوباره تلاش کنید."
+                    if(canEdit() && !loadingChoices) {
+                        val reviewedAmount = parseManualEntryAmount(amountText)
+                        val category = categories.singleOrNull { it.name == selectedCategory }
+                        val account = accounts.singleOrNull { it.id == selectedAccountId }
+                        when {
+                            reviewedAmount == null -> error = "مبلغ مثبت و صحیح را وارد کنید."
+                            account == null -> error = "حساب را انتخاب کنید."
+                            category == null || !isManualCategoryAvailable(category,categories,!isExpense) ->
+                                error = "دسته را انتخاب کنید."
+                            else -> {
+                                // Immutable reviewed input; synchronous guard blocks a second
+                                // event before any coroutine dispatch or recomposition.
+                                val input = ReviewedManualEntry(
+                                    MoneyTransaction(
+                                        id = draftId,
+                                        title = title.ifBlank { category.name },
+                                        amount = reviewedAmount,
+                                        income = !isExpense,
+                                        category = category.name,
+                                        dateMillis = dateMillis,
+                                        accountId = account.id,
+                                        note = note,
+                                        store = store.trim()
+                                    ),
+                                    account, category
+                                )
+                                error = ""
+                                saving = true
+                                scope.launch {
+                                    val result = try { repository.saveReviewedManualEntry(input) }
+                                    finally { saving = false }
+                                    when(result) {
+                                        ManualEntrySaveResult.APPLIED, ManualEntrySaveResult.ALREADY_APPLIED -> {
+                                            saved = true
+                                            onSaved()
+                                        }
+                                        ManualEntrySaveResult.ACCOUNT_STALE -> {
+                                            error = "حساب انتخاب‌شده دیگر معتبر نیست."
+                                            refreshChoices()
+                                        }
+                                        ManualEntrySaveResult.CATEGORY_STALE -> {
+                                            error = "دسته انتخاب‌شده دیگر معتبر نیست."
+                                            refreshChoices()
+                                        }
+                                        ManualEntrySaveResult.INVALID -> error = "اطلاعات ثبت معتبر نیست."
+                                        ManualEntrySaveResult.ID_CONFLICT -> error = "شناسه ثبت با یک تراکنش موجود تداخل دارد؛ اطلاعات موجود تغییر نکرد."
+                                        ManualEntrySaveResult.FAILED -> error = "ذخیره اطلاعات ناموفق بود. دوباره تلاش کنید."
+                                    }
+                                }
                             }
                         }
                     }
                 },
+                enabled = canEdit() && !loadingChoices,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(60.dp),
@@ -604,7 +660,7 @@ fun EntryScreen(
                     contentColor = Color.White
                 )
             ) {
-                Text("ثبت و ذخیره تراکنش ✓", style = MaterialTheme.typography.titleLarge)
+                Text(if(saving) "در حال ذخیره…" else "ثبت و ذخیره تراکنش ✓", style = MaterialTheme.typography.titleLarge)
             }
         }
     }

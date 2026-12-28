@@ -121,6 +121,14 @@ internal class TransactionRepository(context: Context) {
     suspend fun getAll(): List<MoneyTransaction> =
         dao.getAll().map { it.toDomain() }
 
+    /** Read actual choices only; never bootstrap accounts or categories from the entry form. */
+    suspend fun readManualEntryChoices(): ManualEntryChoices = database.withTransaction {
+        ManualEntryChoices(accountDao.getAll(), categoryDao.getAll())
+    }
+
+    suspend fun saveReviewedManualEntry(input: ReviewedManualEntry): ManualEntrySaveResult =
+        insertReviewedManualEntry(database,input)
+
     suspend fun upsert(transaction: MoneyTransaction) {
         dao.upsert(transaction.toEntity())
     }

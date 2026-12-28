@@ -4,7 +4,10 @@ import android.content.Context
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -77,7 +80,8 @@ class ManualEntrySafetyAndroidTest {
             marker("tap locate: $label")
             val control=button(label)
             marker("tap click: $label")
-            control.performClick()
+            composeRule.waitUntil(15000) { composeRule.onAllNodes(hasText(label) and hasClickAction() and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            control.assertIsEnabled().performClick()
             marker("tap wait idle: $label")
             composeRule.waitForIdle()
             marker("tap complete: $label")
@@ -89,13 +93,34 @@ class ManualEntrySafetyAndroidTest {
             locate(hasContentDescription(label) and hasClickAction(),label).performClick()
             composeRule.waitForIdle()
         }
-        fun open() {
+        fun open(chooseCategory:Boolean=true) {
             tapDesc("افزودن تراکنش")
             requireText(sheetTitle)
             tap("۱")
-            tap(category)
+            if(chooseCategory) tap(category)
         }
-        fun sheetVisible() = composeRule.onAllNodes(hasText(save) and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+        val fields=listOf(
+            "عنوان (اختیاری؛ خالی = نام دسته)" to "Fixture manual title",
+            "توضیحات یا بابت (اختیاری)" to "Fixture manual note",
+            "فروشگاه/مبدأ (اختیاری)" to "Fixture manual store"
+        )
+        fun exactField(label:String,value:String,edit:Boolean) {
+            val matcher=hasText(label) and hasSetTextAction()
+            val node=locate(matcher,label)
+            if(edit) node.performTextReplacement(value)
+            composeRule.waitUntil(15000) {
+                val nodes=composeRule.onAllNodes(matcher).fetchSemanticsNodes()
+                nodes.size==1 && nodes.single().config.getOrNull(SemanticsProperties.EditableText)?.text==value
+            }
+        }
+        fun setDetails() {
+            tap("اطلاعات تکمیلی (تاریخ، بابت، فروشگاه)")
+            fields.forEach { (label,value)->exactField(label,value,true) }
+        }
+        fun verifyDetails() {
+            fields.forEach { (label,value)->exactField(label,value,false) }
+        }
+        fun sheetVisible() = composeRule.onAllNodes(hasText(save) or hasText("در حال ذخیره…")).fetchSemanticsNodes().isNotEmpty()
         fun awaitDismiss() = composeRule.waitUntil(20000) { !sheetVisible() }
         suspend fun awaitObservation(label:String, start:Int, error:String):List<MoneyTransaction> {
             // Terminal observation is actual durable rows or actual displayed validation.
@@ -132,7 +157,8 @@ class ManualEntrySafetyAndroidTest {
                     requireText("حساب را انتخاب کنید.")
                     button(save).assertIsDisplayed()
                 }
-                // Case 2: choose a real account, then remove it through a separate physical handle.
+                // Case 2: choose a real account, enter optional fields, then remove the reviewed account.
+                setDetails()
                 tap("Fixture Entry Account")
                 db.accountDao().deleteById(account)
                 val beforeStale=repository.getAll().size
@@ -142,30 +168,42 @@ class ManualEntrySafetyAndroidTest {
                     defects += "Deleted account produced ${stale.filter{it.accountId==account}.size} ledger row(s)"
                     awaitDismiss()
                     open()
+                    setDetails()
                 } else {
                     requireText("حساب انتخاب‌شده دیگر معتبر نیست.")
                     button(save).assertIsDisplayed()
+                    verifyDetails()
                 }
                 // Case 3: valid existing account and category; two actual OnClick events in one frame,
                 // before any recomposition or coroutine dispatch can disable the control.
                 tap("Fixture Reserve Account")
                 val beforeRapid=repository.getAll().size
-                val click=button(save).fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+                val control=button(save)
+                composeRule.waitUntil(15000) { composeRule.onAllNodes(hasText(save) and hasClickAction() and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+                val click=control.assertIsEnabled().fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
                 composeRule.runOnIdle {
                     assertTrue(click())
                     assertTrue(click())
                 }
+                withTimeout(20000) { while(repository.getAll().size<=beforeRapid) delay(100) }
                 awaitDismiss()
                 val rapid=repository.getAll()
                 val valid=rapid.filter{it.accountId==reserve}
                 marker("rapid two actual events added=${rapid.size-beforeRapid} valid=${valid.size}")
                 if(rapid.size-beforeRapid!=1 || valid.size!=1 ||
-                    valid.singleOrNull()?.amount!=1L || valid.singleOrNull()?.category!=category) {
+                    valid.singleOrNull()?.amount!=1L || valid.singleOrNull()?.category!=category ||
+                    valid.singleOrNull()?.title!="Fixture manual title" ||
+                    valid.singleOrNull()?.note!="Fixture manual note" || valid.singleOrNull()?.store!="Fixture manual store") {
                     defects += "Rapid two events produced ${rapid.size-beforeRapid} rows"
                 }
-                // Case 4: a previously selected category is removed before the tap.
-                open()
+                // Case 4: no category chosen. Then a reviewed category is physically removed.
+                open(chooseCategory=false)
                 tap("Fixture Reserve Account")
+                val beforeUnselectedCategory=repository.getAll().size
+                tap(save)
+                assertEquals(beforeUnselectedCategory,awaitObservation("unselected category",beforeUnselectedCategory,"دسته را انتخاب کنید.").size)
+                requireText("دسته را انتخاب کنید.")
+                tap(category)
                 db.categoryDao().deleteByName(category)
                 val beforeCategory=repository.getAll().size
                 tap(save)
@@ -177,8 +215,124 @@ class ManualEntrySafetyAndroidTest {
                     requireText("دسته انتخاب‌شده دیگر معتبر نیست.")
                     button(save).assertIsDisplayed()
                 }
+                // The keypad itself keeps the entire out-of-range raw amount visible and
+                // blocks writing it; no implicit account/category is created to make a save succeed.
+                if(deletedCategory.size==beforeCategory) tapDesc("بستن")
+                open(chooseCategory=false)
+                tapDesc("حذف رقم")
+                repeat(19) { tap("۹") }
+                requireText("9999999999999999999")
+                val beforeOverflow=repository.getAll().size
+                tap(save)
+                assertEquals(beforeOverflow,awaitObservation("overflow amount",beforeOverflow,"مبلغ مثبت و صحیح را وارد کنید.").size)
+                requireText("مبلغ مثبت و صحیح را وارد کنید.")
+                requireText("9999999999999999999")
+                assertEquals(1,repository.getAll().size)
+                assertEquals(valid.singleOrNull(),repository.getAll().singleOrNull())
+                assertTrue(db.accountDao().getAll().none { it.id=="main" })
+                assertTrue(db.categoryDao().getAll().none { it.name==category })
                 assertTrue(defects.joinToString("; "),defects.isEmpty())
             }
         } finally { db.close(); repository.closeReceiverRepository() }
+    }
+
+    @Test fun physicalReviewedEntryRejectsStaleAndConcurrentDuplicateWithoutOverwriting() = runBlocking {
+        val ctx: Context = ApplicationProvider.getApplicationContext()
+        assertTrue(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
+        val name = "stage137a_manual_"+java.util.UUID.randomUUID()
+        val db=Room.databaseBuilder(ctx,PolinoDatabase::class.java,name).build()
+        val other=Room.databaseBuilder(ctx,PolinoDatabase::class.java,name).build()
+        val account=AccountEntity("fixture-account","Fixture Account","Fixture bank")
+        val category=CategoryEntity("Fixture expense",false)
+        val incomeCategory=CategoryEntity("Fixture income",true)
+        val fallback=CategoryEntity(FALLBACK_CATEGORY,false)
+        val stamp=1762300000000L
+        val sentinel=TransactionEntity("fixture-sentinel","existing",42,false,category.name,stamp,account.id,"keep","shop")
+        fun input(id:String, amount:Long=Long.MAX_VALUE, a:AccountEntity=account, c:CategoryEntity=category,
+            income:Boolean=false)=ReviewedManualEntry(MoneyTransaction(id,"fixture amount",amount,income,c.name,
+                stamp,a.id,"fixture note","fixture store"),a,c)
+        suspend fun unchanged() = assertEquals(listOf(sentinel),db.transactionDao().getAll())
+        try {
+            db.withTransaction {
+                db.accountDao().upsert(account)
+                db.categoryDao().upsert(category)
+                db.categoryDao().upsert(incomeCategory)
+                db.categoryDao().upsert(fallback)
+                db.transactionDao().insertPayment(sentinel)
+            }
+            for(amount in listOf(0L,-1L,Long.MIN_VALUE)) {
+                assertEquals(ManualEntrySaveResult.INVALID,insertReviewedManualEntry(db,input("bad-$amount",amount)))
+                unchanged()
+            }
+            assertEquals(ManualEntrySaveResult.ACCOUNT_STALE,insertReviewedManualEntry(db,input("missing-main",a=AccountEntity("main","main"))))
+            assertEquals(ManualEntrySaveResult.CATEGORY_STALE,insertReviewedManualEntry(db,input("wrong-direction",c=incomeCategory)))
+            assertEquals(ManualEntrySaveResult.ID_CONFLICT,insertReviewedManualEntry(db,input(sentinel.id)))
+            unchanged()
+            // Changes via an independent physical DB handle between review and save.
+            other.accountDao().upsert(account.copy(name="Changed account"))
+            assertEquals(ManualEntrySaveResult.ACCOUNT_STALE,insertReviewedManualEntry(db,input("renamed-account")))
+            other.accountDao().deleteById(account.id)
+            assertEquals(ManualEntrySaveResult.ACCOUNT_STALE,insertReviewedManualEntry(db,input("deleted-account")))
+            unchanged()
+            other.accountDao().upsert(account)
+            other.categoryDao().upsert(category.copy(isIncome=true))
+            assertEquals(ManualEntrySaveResult.CATEGORY_STALE,insertReviewedManualEntry(db,input("changed-category")))
+            other.categoryDao().deleteByName(category.name)
+            assertEquals(ManualEntrySaveResult.CATEGORY_STALE,insertReviewedManualEntry(db,input("deleted-category")))
+            unchanged()
+            other.categoryDao().upsert(category)
+            // Writer and delete overlap, but the deletion holds the write lock
+            // first; the later reviewed entry must not insert against that stale review.
+            val disposable=AccountEntity("fixture-concurrent-delete","Concurrent account")
+            other.accountDao().upsert(disposable)
+            coroutineScope {
+                val deleted=CompletableDeferred<Unit>()
+                val letCommit=CompletableDeferred<Unit>()
+                val removal=async(Dispatchers.IO) {
+                    other.withTransaction {
+                        other.accountDao().deleteById(disposable.id)
+                        deleted.complete(Unit)
+                        letCommit.await()
+                    }
+                }
+                deleted.await()
+                val submitting=CompletableDeferred<Unit>()
+                val save=async(Dispatchers.IO) {
+                    submitting.complete(Unit)
+                    insertReviewedManualEntry(db,input("concurrent-stale-account",a=disposable))
+                }
+                submitting.await()
+                letCommit.complete(Unit)
+                removal.await()
+                assertEquals(ManualEntrySaveResult.ACCOUNT_STALE,save.await())
+            }
+            unchanged()
+            val orphan=CategoryEntity("Fixture orphan",false,parentId="missing parent")
+            other.categoryDao().upsert(orphan)
+            assertEquals(ManualEntrySaveResult.CATEGORY_STALE,insertReviewedManualEntry(db,input("orphan-category",c=orphan)))
+            unchanged()
+            withContext(Dispatchers.IO) {
+                db.openHelper.writableDatabase.execSQL("CREATE TRIGGER fixture_manual_abort BEFORE INSERT ON transactions WHEN NEW.id='fixture-abort' BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+            }
+            assertEquals(ManualEntrySaveResult.FAILED,insertReviewedManualEntry(db,input("fixture-abort")))
+            unchanged()
+            withContext(Dispatchers.IO) { db.openHelper.writableDatabase.execSQL("DROP TRIGGER fixture_manual_abort") }
+            val reviewed=input("fixture-exact")
+            val outcomes=coroutineScope{listOf(async(Dispatchers.IO){insertReviewedManualEntry(db,reviewed)},
+                async(Dispatchers.IO){insertReviewedManualEntry(other,reviewed)}).awaitAll()}
+            assertEquals(setOf(ManualEntrySaveResult.APPLIED,ManualEntrySaveResult.ALREADY_APPLIED),outcomes.toSet())
+            assertEquals(reviewed.transaction.toEntity(),db.transactionDao().getById(reviewed.transaction.id))
+            assertEquals(2,db.transactionDao().getAll().size)
+            assertEquals(ManualEntrySaveResult.ID_CONFLICT,insertReviewedManualEntry(db,reviewed.copy(transaction=reviewed.transaction.copy(note="different"))))
+            assertEquals(reviewed.transaction.toEntity(),db.transactionDao().getById(reviewed.transaction.id))
+            assertEquals(sentinel,db.transactionDao().getById(sentinel.id))
+            val fallbackIncome=input("fixture-fallback-income",1L,c=fallback,income=true)
+            assertEquals(ManualEntrySaveResult.APPLIED,insertReviewedManualEntry(db,fallbackIncome))
+            assertEquals(fallbackIncome.transaction.toEntity(),db.transactionDao().getById(fallbackIncome.transaction.id))
+            assertEquals(3,db.transactionDao().getAll().size)
+        } finally {
+            db.close(); other.close()
+            assertTrue(name.startsWith("stage137a_manual_")); ctx.deleteDatabase(name)
+        }
     }
 }

@@ -38,6 +38,7 @@ EXPECTED = {
     ),
     "ManualEntrySafetyAndroidTest": (
         "actualQuickEntryRejectsUnselectedAndStaleReferencesAndRapidDoubleSave",
+        "physicalReviewedEntryRejectsStaleAndConcurrentDuplicateWithoutOverwriting",
     ),
     "ExactFinanceWriteAndroidTest": (
         "actualInstallmentAndDongiInputsReviewAndSingleLedgerSave",
