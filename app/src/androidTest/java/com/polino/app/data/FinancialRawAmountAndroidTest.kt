@@ -145,13 +145,23 @@ class FinancialRawAmountAndroidTest {
         val labelNode=locate(hasText(label),label,true).fetchSemanticsNode()
         fun rootId(n:SemanticsNode):Int=generateSequence(n){it.parent}.last().id
         val top=labelNode.boundsInRoot.bottom-2f
-        val fields=composeRule.onAllNodes(hasSetTextAction(),useUnmergedTree=true).fetchSemanticsNodes()
-            .filter{rootId(it)==rootId(labelNode)&&it.boundsInRoot.top>=top&&it.boundsInRoot.width>0f}
+        val allFields=composeRule.onAllNodes(hasSetTextAction(),useUnmergedTree=true).fetchSemanticsNodes()
+        val ancestors=generateSequence(labelNode.parent){it.parent}.toList()
+        val scoped=ancestors.firstNotNullOfOrNull { ancestor ->
+            allFields.filter{field->generateSequence(field.parent){it.parent}.any{it.id==ancestor.id}}
+                .singleOrNull()?.takeIf{it.boundsInRoot.top>=top&&it.boundsInRoot.width>0f&&it.boundsInRoot.top-top<150f}
+        }
+        val fields=allFields.filter{rootId(it)==rootId(labelNode)&&it.boundsInRoot.top>=top&&it.boundsInRoot.width>0f}
             .sortedBy{it.boundsInRoot.top}
-        assertTrue("Actual editable below displayed sheet label $label",fields.isNotEmpty())
-        val field=fields.first()
-        assertTrue("Nearest field must be vertically associated with $label",field.boundsInRoot.top-top<150f)
-        return SemanticsMatcher("actual observed editable below $label"){it.id==field.id}
+        val field=scoped?:run {
+            assertTrue("Actual editable below displayed sheet label $label",fields.isNotEmpty())
+            val nearest=fields.first()
+            assertTrue("Nearest visible same-root field must be uniquely associated with $label",
+                nearest.boundsInRoot.top-top<150f && (fields.size==1 || fields[1].boundsInRoot.top>nearest.boundsInRoot.top))
+            nearest
+        }
+        marker("actual external association label='$label' labelId=${labelNode.id} bounds=${labelNode.boundsInRoot} root=${rootId(labelNode)} fieldId=${field.id} fieldBounds=${field.boundsInRoot} ancestorScoped=${scoped!=null}")
+        return SemanticsMatcher("actual observed editable below $label id=${field.id}"){it.id==field.id}
     }
     private fun matcher(label:String,external:Boolean)=if(external)externalLabelMatcher(label)else hasText(label) and hasSetTextAction()
     private fun readRaw(label:String,external:Boolean):String {
@@ -159,12 +169,27 @@ class FinancialRawAmountAndroidTest {
         return node.config.getOrNull(SemanticsProperties.EditableText)?.text?:throw AssertionError(diagnostics(label))
     }
     private fun attemptRaw(label:String,value:String,external:Boolean):String {
-        val node=locate(matcher(label,external),label,external)
-        val before=node.fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text
-        // Actual visible editable accessibility action; never substitute a model write.
+        val captured=matcher(label,external)
+        val node=locate(captured,label,external)
+        val original=node.fetchSemanticsNode()
+        val before=original.config.getOrNull(SemanticsProperties.EditableText)?.text
+        // One actual visible editable accessibility action; never substitute a model write.
         node.performTextReplacement(value)
+        if(external && label=="عنوان هدف مالی"){
+            try{composeRule.waitUntil(15000){
+                val fields=composeRule.onAllNodes(captured,useUnmergedTree=true).fetchSemanticsNodes()
+                fields.size==1&&fields.single().config.getOrNull(SemanticsProperties.EditableText)?.text==value
+            }}catch(e:Throwable){throw AssertionError(diagnostics("actual title exact before Back"),e)}
+        }
+        composeRule.waitForIdle()
+        val preBack=node.fetchSemanticsNode()
+        val preRaw=preBack.config.getOrNull(SemanticsProperties.EditableText)?.text
+        marker("actual pre-Back field '$label' id=${preBack.id} attempted='$value' displayed='$preRaw'")
+        if(external)assertEquals("Captured actual field identity before Back",original.id,preBack.id)
         hideImeAfterEdit()
-        val actual=readRaw(label,external)
+        val postNode=locate(captured,label,external).fetchSemanticsNode()
+        if(external)assertEquals("Captured actual field identity after Back",original.id,postNode.id)
+        val actual=postNode.config.getOrNull(SemanticsProperties.EditableText)?.text?:throw AssertionError(diagnostics(label))
         marker("actual raw field '$label': before='$before'; attempted='$value'; displayed='$actual'")
         return actual
     }
