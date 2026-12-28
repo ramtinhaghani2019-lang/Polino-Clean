@@ -53,7 +53,7 @@ class ManualEntrySafetyAndroidTest {
                 device.dumpWindowHierarchy(out)
                 out.toString("UTF-8").take(24000)
             }.getOrDefault("Device hierarchy unavailable")
-            return "Missing or inaccessible actual control: $label\n$tree\n$hierarchy"
+            return "Missing or inaccessible actual control: $label\n"+tree.take(18000)+"\n"+hierarchy.take(10000)
         }
         fun locate(matcher: SemanticsMatcher, label: String): SemanticsNodeInteraction {
             try {
@@ -69,7 +69,18 @@ class ManualEntrySafetyAndroidTest {
                 composeRule.waitUntil(15000){composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()}
                 val node=composeRule.onNode(matcher).assertExists()
                 try{node.performScrollTo()}catch(_:AssertionError){}catch(_:IllegalStateException){}
-                return node.assertIsDisplayed()
+                if(label=="ثبت و ذخیره تراکنش ✓" && runCatching { node.assertIsDisplayed() }.isFailure) {
+                    // A real node may already be composed but clipped at a lazy viewport edge.
+                    // Reacquire by exact matcher and explicitly reveal in an actual scroller.
+                    val scrolls=composeRule.onAllNodes(hasScrollAction()).fetchSemanticsNodes().size
+                    for(i in scrolls-1 downTo 0) {
+                        try { composeRule.onAllNodes(hasScrollAction())[i].performScrollToNode(matcher) }
+                        catch(_:AssertionError){}catch(_:IllegalStateException){}
+                        val matches=composeRule.onAllNodes(matcher).fetchSemanticsNodes()
+                        if(matches.size==1 && runCatching { composeRule.onNode(matcher).assertIsDisplayed() }.isSuccess) break
+                    }
+                }
+                return composeRule.onNode(matcher).assertExists().assertIsDisplayed()
             } catch(e:Throwable){throw AssertionError(diagnostics(label),e)}
         }
         fun requireText(label:String,substring:Boolean=false) {
@@ -113,12 +124,34 @@ class ManualEntrySafetyAndroidTest {
                 nodes.size==1 && nodes.single().config.getOrNull(SemanticsProperties.EditableText)?.text==value
             }
         }
-        fun setDetails() {
-            tap("اطلاعات تکمیلی (تاریخ، بابت، فروشگاه)")
-            fields.forEach { (label,value)->exactField(label,value,true) }
+        fun visibleKeyboardPackage(): String? =
+            listOf("com.google.android.inputmethod.latin","com.android.inputmethod.latin").firstOrNull { pkg ->
+                device.findObjects(By.pkg(pkg)).any { node ->
+                    val bounds=node.visibleBounds
+                    bounds.width()>0 && bounds.height()>0
+                }
+            }
+        fun hideKeyboardIfVisible() {
+            val keyboard=visibleKeyboardPackage()
+            if(keyboard!=null) {
+                marker("observed actual IME $keyboard; one Back")
+                assertTrue("Actual keyboard Back was not delivered",device.pressBack())
+                composeRule.waitUntil(10000) { visibleKeyboardPackage()==null }
+                marker("actual IME absent after Back")
+            }
+            composeRule.waitForIdle()
         }
         fun verifyDetails() {
             fields.forEach { (label,value)->exactField(label,value,false) }
+            hideKeyboardIfVisible()
+            // The input sheet and exact displayed save stay present after an IME dismissal.
+            button(save).assertIsDisplayed()
+        }
+        fun setDetails() {
+            tap("اطلاعات تکمیلی (تاریخ، بابت، فروشگاه)")
+            fields.forEach { (label,value)->exactField(label,value,true) }
+            hideKeyboardIfVisible()
+            verifyDetails()
         }
         fun sheetVisible() = composeRule.onAllNodes(hasText(save) or hasText("در حال ذخیره…")).fetchSemanticsNodes().isNotEmpty()
         fun awaitDismiss() = composeRule.waitUntil(20000) { !sheetVisible() }
