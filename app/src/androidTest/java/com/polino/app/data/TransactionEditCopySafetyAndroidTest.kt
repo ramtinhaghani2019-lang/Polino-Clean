@@ -109,13 +109,15 @@ class TransactionEditCopySafetyAndroidTest {
     }
     private fun openHome(row:TransactionEntity) {
         denyFixturePermissions()
-        requireText("پولینو")
+        locate(hasContentDescription("لوگوی پولینو"),"لوگوی پولینو")
+        marker("actual unique visible Home logo ready")
         tap(row.title)
         requireText("ویرایش تراکنش")
     }
     private fun openHistory(row:TransactionEntity) {
         denyFixturePermissions()
-        requireText("پولینو")
+        locate(hasContentDescription("لوگوی پولینو"),"لوگوی پولینو")
+        marker("actual unique visible Home logo ready")
         tap("مشاهده همه ›")
         requireText("تراکنش‌ها")
         tap(row.title)
