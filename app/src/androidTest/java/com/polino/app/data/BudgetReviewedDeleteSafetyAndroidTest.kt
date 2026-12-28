@@ -138,7 +138,9 @@ class BudgetReviewedDeleteSafetyAndroidTest {
         val amount=hasText(amountText)
         val current=composeRule.onAllNodes(amount,useUnmergedTree=true).fetchSemanticsNodes()
         if(current.size==1&&runCatching{composeRule.onNode(amount,useUnmergedTree=true).assertIsDisplayed()}.isSuccess)return
-        assertEquals("Exact refreshed Reports amount already composed but clipped",1,current.size)
+        assertTrue("Exact refreshed Reports amount cannot be ambiguous",current.size<=1)
+        assertTrue("Explicit latest modal really closed before Reports list reveal",
+            composeRule.onAllNodes(isDialog(),useUnmergedTree=true).fetchSemanticsNodes().isEmpty())
         requireText("گزارش و بودجه").assertIsDisplayed()
         val list=SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and
             SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and !modal()
@@ -150,7 +152,7 @@ class BudgetReviewedDeleteSafetyAndroidTest {
         // has the budget button and six following items after that card.
         val index=rows-8
         assertTrue("Actual bounded refreshed Reports card index",index>=0&&index<rows)
-        marker("actual clipped latest Reports card one list reveal id=${nodes.single().id} rowCount=$rows index=$index")
+        marker("actual absent/clipped latest Reports card one list reveal id=${nodes.single().id} rowCount=$rows index=$index priorComposed=${current.size}")
         composeRule.onNode(list,useUnmergedTree=true).assertIsDisplayed().performScrollToIndex(index)
         composeRule.waitUntil(15000){composeRule.onAllNodes(amount,useUnmergedTree=true).fetchSemanticsNodes().size==1}
         composeRule.onNode(amount,useUnmergedTree=true).assertIsDisplayed()

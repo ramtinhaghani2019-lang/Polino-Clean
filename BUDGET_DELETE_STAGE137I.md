@@ -10,3 +10,6 @@ R01 product build succeeded; Android instrumentation compilation failed on dupli
 
 ## R01b QA-only latest Reports card reveal
 R01a API35 all three strict, API26 Smart and physical strict, Reports preserved stale 9001 but exact refreshed amount was composed/clipped at top before next independent update. Only explicit latest Reports card observations now conditionally reveal that already-composed exact row once in the unique real Reports vertical list (last budget row; preceding button and six later items), then require displayed amount and original exact card/category/trash and physical predicates. No product/workflow or assertion relaxation; fresh full gate.
+
+## R01c QA-only lazy composition observation
+R01b API26 passed all three; API35 Smart and physical passed and Reports preserved newer 9001, then the refreshed exact amount was not yet composed. Only the two post-explicit-latest Reports observations permit zero or one (never ambiguity) initial exact amount nodes, first verify actual modal absent and Reports header, then one bounded scroll to the same exact source-derived last budget row and require the exact actual displayed amount/category/trash. No fallback/hidden click, assertion relaxation or product/workflow change. Prior evidence retained; fresh full gate.
