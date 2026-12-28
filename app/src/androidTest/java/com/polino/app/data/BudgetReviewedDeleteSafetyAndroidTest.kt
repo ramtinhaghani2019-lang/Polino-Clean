@@ -21,6 +21,16 @@ import com.polino.app.MainActivity
 import com.polino.app.dashboard.JalaliDate
 import com.polino.app.dashboard.money
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import java.util.UUID
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import java.util.UUID
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -165,6 +175,22 @@ class BudgetReviewedDeleteSafetyAndroidTest {
         composeRule.onNode(SemanticsMatcher("actual reviewed trash id=${card.deleteId}"){it.id==card.deleteId},useUnmergedTree=true).assertIsDisplayed().assertIsEnabled().performClick()
         composeRule.waitForIdle()
     }
+    private fun modal()=hasAnyAncestor(isDialog())
+    private fun verifyConfirmation(row:BudgetEntity){
+        locate(hasText("حذف بودجه") and modal(),"actual reviewed delete title").assertIsDisplayed()
+        locate(hasText("دسته: ${row.category}") and modal(),"actual reviewed delete category").assertIsDisplayed()
+        locate(hasText("ماه: ${JalaliDate.jalaliMonthDisplay(row.yearMonth)}") and modal(),"actual reviewed delete month").assertIsDisplayed()
+        locate(hasText("سقف بودجه: ${money(row.limitAmount)}") and modal(),"actual reviewed delete amount").assertIsDisplayed()
+        marker("actual separate confirmation exact month=${row.yearMonth} category='${row.category}' limit=${row.limitAmount}")
+    }
+    private fun modalTap(text:String){
+        locate(hasText(text) and hasClickAction() and modal(),"actual delete modal $text").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+    }
+    private fun awaitModalClosed(){
+        composeRule.waitUntil(15000){composeRule.onAllNodes(isDialog(),useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}
+        composeRule.waitForIdle()
+    }
     private fun awaitDeleteOutcome(card:ObservedCard) {
         try {
             composeRule.waitUntil(20000){
@@ -200,6 +226,10 @@ class BudgetReviewedDeleteSafetyAndroidTest {
                 composeRule.waitForIdle()
                 marker("independent same-key physical update789→9001 while actual old card remains mounted")
                 actualTrash(reviewed)
+                verifyConfirmation(old)
+                assertEquals(authoritative,repository.captureManualBackupV4(independent))
+                marker("actual old confirmation opened, no write before explicit confirm")
+                modalTap("تأیید حذف بودجه")
                 awaitDeleteOutcome(reviewed)
                 val after=repository.captureManualBackupV4(independent);assertValid(after)
                 val current=after.legacy.budgets.singleOrNull{sameKey(it,old)}
@@ -207,6 +237,38 @@ class BudgetReviewedDeleteSafetyAndroidTest {
                 assertEquals("All unrelated primary, budgets and provenance unchanged",authoritative,withBudgets(after,restored))
                 marker("actual ${if(smart)"SmartBudget" else "Reports"} stale reviewed trash789 authoritative9001 durable=${current?.limitAmount}; exact authoritative unchanged=${after==authoritative}")
                 if(after!=authoritative)problems.add("stale reviewed trash deleted/changed authoritative newer same-key budget9001")
+                else {
+                    locate(hasText("بودجه تغییر کرده است؛ دوباره بررسی کنید.") and modal(),"actual stale delete conflict").assertIsDisplayed()
+                    locate(hasText("تأیید حذف بودجه") and hasClickAction() and modal(),"actual stale confirm disabled").assertIsNotEnabled()
+                    assertEquals(authoritative,repository.captureManualBackupV4(independent))
+                    modalTap("نمایش بودجه جدید");awaitModalClosed()
+                    val latest=old.copy(limitAmount=9001)
+                    val reviewedLatest=observeCard(latest)
+                    assertEquals(authoritative,repository.captureManualBackupV4(independent))
+                    marker("actual explicit latest budget card9001 displayed, read-only no deletion")
+                    actualTrash(reviewedLatest);verifyConfirmation(latest)
+                    assertEquals(authoritative,repository.captureManualBackupV4(independent))
+                    // Separate race while the NEW explicit confirmation itself
+                    // remains mounted. Never infer freshness from opening it.
+                    independent.setBudget(ym,existing.name,9100L)
+                    val latestAuthoritative=repository.captureManualBackupV4(independent)
+                    assertEquals(withBudgets(authoritative,authoritative.legacy.budgets.map{
+                        if(sameKey(it,latest))latest.copy(limitAmount=9100) else it
+                    }),latestAuthoritative)
+                    verifyConfirmation(latest)
+                    modalTap("تأیید حذف بودجه");awaitDeleteOutcome(reviewedLatest)
+                    locate(hasText("بودجه تغییر کرده است؛ دوباره بررسی کنید.") and modal(),"actual stale after confirmation opened").assertIsDisplayed()
+                    assertEquals(latestAuthoritative,repository.captureManualBackupV4(independent))
+                    marker("actual second independent update during mounted confirmation9001→9100 preserved")
+                    modalTap("نمایش بودجه جدید");awaitModalClosed()
+                    val newest=latest.copy(limitAmount=9100)
+                    val newlyReviewed=observeCard(newest)
+                    actualTrash(newlyReviewed);verifyConfirmation(newest)
+                    assertEquals(latestAuthoritative,repository.captureManualBackupV4(independent))
+                    modalTap("انصراف");awaitModalClosed()
+                    assertEquals(latestAuthoritative,repository.captureManualBackupV4(independent))
+                    marker("actual newer card requires new separate deliberate confirmation; cancel preserved exact9100")
+                }
             }
             ActivityScenario.launch(MainActivity::class.java).use {
                 openRoute(smart)
@@ -214,8 +276,16 @@ class BudgetReviewedDeleteSafetyAndroidTest {
                 val current=before.legacy.budgets.single{it.yearMonth==ym&&it.category==normalCategory.name}
                 assertEquals(456L,current.limitAmount)
                 val reviewed=observeCard(current)
-                actualTrash(reviewed)
-                awaitDeleteOutcome(reviewed)
+                actualTrash(reviewed);verifyConfirmation(current)
+                assertEquals(before,repository.captureManualBackupV4(independent))
+                modalTap("انصراف");awaitModalClosed()
+                assertEquals(before,repository.captureManualBackupV4(independent))
+                marker("actual ordinary budget456 confirmation cancel unchanged")
+                val deliberate=observeCard(current)
+                actualTrash(deliberate);verifyConfirmation(current)
+                assertEquals(before,repository.captureManualBackupV4(independent))
+                modalTap("تأیید حذف بودجه")
+                awaitDeleteOutcome(deliberate)
                 val after=repository.captureManualBackupV4(independent)
                 assertEquals(withBudgets(before,before.legacy.budgets.filterNot{sameKey(it,current)}),after)
                 assertValid(after)
@@ -230,4 +300,73 @@ class BudgetReviewedDeleteSafetyAndroidTest {
 
     @Test fun actualReportsBudgetDeletePreservesIndependentNewerSameKey()=runBlocking {auditActualRoute(false)}
     @Test fun actualSmartBudgetDeletePreservesIndependentNewerSameKey()=runBlocking {auditActualRoute(true)}
+    @Test fun physicalReviewedBudgetDeleteRejectsStaleRollbackAndConcurrentSave()=runBlocking {
+        val ctx=context()
+        val name="fixture-budget-reviewed-delete-${UUID.randomUUID()}"
+        val first=Room.databaseBuilder(ctx,BudgetDatabase::class.java,name).build()
+        val second=Room.databaseBuilder(ctx,BudgetDatabase::class.java,name).build()
+        try {
+            val dao=first.budgetDao()
+            val old=BudgetEntity("1405-10","Fixture physical delete",789L)
+            val unrelated=BudgetEntity("1405-09","Fixture physical delete sentinel",4321L)
+            dao.upsert(old);dao.upsert(unrelated)
+            assertEquals(BudgetWriteResult.INVALID,deleteReviewedBudget(first,old.copy(category="")))
+            second.budgetDao().upsert(old.copy(limitAmount=9001))
+            val authoritative=snapshotBudgetsV3(second)
+            assertEquals(BudgetWriteResult.STALE,deleteReviewedBudget(first,old))
+            assertEquals(authoritative,snapshotBudgetsV3(first))
+            // A disappeared/reinserted same composite key with another limit
+            // must not be deleted using a previously reviewed value.
+            val current=old.copy(limitAmount=9001)
+            assertEquals(BudgetWriteResult.APPLIED,deleteReviewedBudget(first,current))
+            val absent=snapshotBudgetsV3(first)
+            assertEquals(BudgetWriteResult.STALE,deleteReviewedBudget(second,current))
+            assertEquals(absent,snapshotBudgetsV3(second))
+            second.budgetDao().upsert(old.copy(limitAmount=9100))
+            val reinserted=snapshotBudgetsV3(second)
+            assertEquals(BudgetWriteResult.STALE,deleteReviewedBudget(first,current))
+            assertEquals(reinserted,snapshotBudgetsV3(first))
+
+            val exact=old.copy(limitAmount=9100)
+            first.openHelper.writableDatabase.execSQL("""
+                CREATE TRIGGER fixture_budget_late_delete AFTER DELETE ON budgets
+                WHEN OLD.category = 'Fixture physical delete'
+                BEGIN
+                    UPDATE budgets SET limitAmount = 1 WHERE category = 'Fixture physical delete sentinel';
+                    SELECT RAISE(ABORT,'fixture late budget delete failure');
+                END
+            """.trimIndent())
+            try {
+                assertEquals(BudgetWriteResult.FAILED,deleteReviewedBudget(first,exact))
+                assertEquals(reinserted,snapshotBudgetsV3(second))
+            }finally{first.openHelper.writableDatabase.execSQL("DROP TRIGGER fixture_budget_late_delete")}
+            assertEquals(BudgetWriteResult.APPLIED,deleteReviewedBudget(second,exact))
+            assertEquals(reinserted.filterNot{sameKey(it,exact)},snapshotBudgetsV3(first))
+
+            repeat(8){i->
+                val key=BudgetEntity("1405-10","Fixture delete-versus-save $i",10L)
+                dao.upsert(key)
+                val before=snapshotBudgetsV3(first)
+                val gate=CompletableDeferred<Unit>()
+                val results=coroutineScope {
+                    val a=async(Dispatchers.IO){gate.await();deleteReviewedBudget(first,key)}
+                    val b=async(Dispatchers.IO){gate.await();saveReviewedBudget(second,ReviewedBudgetWrite(key,key.copy(limitAmount=12L)))}
+                    gate.complete(Unit);listOf(a.await(),b.await())
+                }
+                assertEquals(1,results.count{it==BudgetWriteResult.APPLIED})
+                assertEquals(1,results.count{it==BudgetWriteResult.STALE})
+                val after=snapshotBudgetsV3(second)
+                val winner=after.singleOrNull{sameKey(it,key)}
+                if(results.first()==BudgetWriteResult.APPLIED)assertNull(winner)
+                else assertEquals(key.copy(limitAmount=12L),winner)
+                assertEquals(before.filterNot{sameKey(it,key)},after.filterNot{sameKey(it,key)})
+                marker("physical concurrent delete-vs-reviewed-save $i results=$results winner=${winner?.limitAmount}")
+            }
+            assertEquals(unrelated,dao.getByKey(unrelated.yearMonth,unrelated.category))
+            marker("physical exact stale/absent/reinserted key, late delete rollback and eight races preserved unrelated")
+        }finally{
+            first.close();second.close();ctx.deleteDatabase(name)
+        }
+    }
+
 }

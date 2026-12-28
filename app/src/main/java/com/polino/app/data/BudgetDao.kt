@@ -30,6 +30,9 @@ internal interface BudgetDao {
     @Query("DELETE FROM budgets WHERE yearMonth = :yearMonth AND category = :category")
     suspend fun delete(yearMonth: String, category: String)
 
+    @Query("DELETE FROM budgets WHERE yearMonth = :yearMonth AND category = :category AND limitAmount = :limitAmount")
+    suspend fun deleteReviewed(yearMonth:String,category:String,limitAmount:Long):Int
+
     /** حذف همه بودجه‌های یک دسته (برای حذف دسته). */
     @Query("DELETE FROM budgets WHERE category = :category")
     suspend fun deleteForCategory(category: String)

@@ -14,6 +14,7 @@ EXPECTED = {
     "BudgetReviewedDeleteSafetyAndroidTest": (
         "actualReportsBudgetDeletePreservesIndependentNewerSameKey",
         "actualSmartBudgetDeletePreservesIndependentNewerSameKey",
+        "physicalReviewedBudgetDeleteRejectsStaleRollbackAndConcurrentSave",
     ),
     "BudgetReviewedWriteSafetyAndroidTest": (
         "actualReportsBudgetRejectsIndependentSameKeyUpdateOrInsert",

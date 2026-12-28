@@ -95,6 +95,7 @@ fun ReportsScreen(onBack: () -> Unit) {
     var legacyMigrationNotice by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
     var showBudgetDialog by remember { mutableStateOf(false) }
+    var budgetDeleteCandidate by remember { mutableStateOf<BudgetEntity?>(null) }
     var showBackupSheet by remember { mutableStateOf(false) }
     var debts by remember { mutableStateOf<List<DebtEntity>>(emptyList()) }
     var showExportSheet by remember { mutableStateOf(false) }
@@ -554,10 +555,7 @@ fun ReportsScreen(onBack: () -> Unit) {
                             ) {
                                 Text(budget.category, style = MaterialTheme.typography.titleMedium)
                                 IconButton(onClick = {
-                                    scope.launch {
-                                        budgetRepository.deleteBudget(selectedYearMonth, budget.category)
-                                        budgets = budgetRepository.getBudgets(selectedYearMonth)
-                                    }
+                                    if(budgetDeleteCandidate==null)budgetDeleteCandidate=budget
                                 }) {
                                     Icon(Icons.Default.Delete, contentDescription = "حذف بودجه")
                                 }
@@ -651,6 +649,35 @@ fun ReportsScreen(onBack: () -> Unit) {
                     }catch(e:kotlinx.coroutines.CancellationException){throw e}
                     catch(_:Exception){error="بودجه ذخیره شد؛ تازه‌سازی فهرست ناموفق بود."}
                 }
+            }
+        )
+    }
+
+    budgetDeleteCandidate?.let { candidate ->
+        ReviewedBudgetDeleteDialog(
+            expected=candidate,
+            onDismiss={budgetDeleteCandidate=null},
+            onDelete={row->budgetRepository.removeReviewedBudget(row)},
+            onReadLatest={row->budgetRepository.currentReviewedBudget(row.yearMonth,row.category)},
+            onDeleted={row->
+                if(selectedYearMonth==row.yearMonth)
+                    budgets=budgets.filterNot{it.yearMonth==row.yearMonth&&it.category==row.category}
+                budgetDeleteCandidate=null
+                scope.launch {
+                    try {
+                        val refreshed=budgetRepository.getBudgets(row.yearMonth)
+                        if(selectedYearMonth==row.yearMonth)budgets=refreshed
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){error="بودجه حذف شد؛ تازه‌سازی فهرست ناموفق بود."}
+                }
+            },
+            onLatest={old,latest->
+                // A read-only review changes only the displayed card; a new
+                // actual trash and separate confirmation are required.
+                if(selectedYearMonth==old.yearMonth)
+                    budgets=budgets.filterNot{it.yearMonth==old.yearMonth&&it.category==old.category}+listOfNotNull(latest)
+                budgetDeleteCandidate=null
+                if(latest==null)info="این بودجه دیگر وجود ندارد."
             }
         )
     }

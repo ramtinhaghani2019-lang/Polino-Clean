@@ -29,6 +29,24 @@ internal suspend fun saveReviewedBudget(database:BudgetDatabase,input:ReviewedBu
     catch(_:Exception){BudgetWriteResult.FAILED}
 }
 
+/** Compare the immutable displayed budget and delete one exact row in the
+ * same BudgetDatabase transaction. Never delete a replacement row. */
+internal suspend fun deleteReviewedBudget(database:BudgetDatabase,expected:BudgetEntity):BudgetWriteResult {
+    if(expected.yearMonth.isBlank()||expected.category.isBlank())return BudgetWriteResult.INVALID
+    return try {
+        database.withTransaction {
+            val dao=database.budgetDao()
+            if(dao.getByKey(expected.yearMonth,expected.category)!=expected)
+                return@withTransaction BudgetWriteResult.STALE
+            check(dao.deleteReviewed(expected.yearMonth,expected.category,expected.limitAmount)==1){
+                "Reviewed budget delete must affect one row"
+            }
+            BudgetWriteResult.APPLIED
+        }
+    }catch(e:CancellationException){throw e}
+    catch(_:Exception){BudgetWriteResult.FAILED}
+}
+
 internal class BudgetRepository(context: Context) {
     private val database = Room.databaseBuilder(
         context.applicationContext, BudgetDatabase::class.java, "polino_budgets_db"
@@ -54,6 +72,9 @@ internal class BudgetRepository(context: Context) {
     suspend fun setBudget(yearMonth: String, category: String, limitAmount: Long) {
         dao.upsert(BudgetEntity(yearMonth, category, limitAmount))
     }
+
+    suspend fun removeReviewedBudget(expected:BudgetEntity):BudgetWriteResult =
+        deleteReviewedBudget(database,expected)
 
     suspend fun deleteBudget(yearMonth: String, category: String) {
         dao.delete(yearMonth, category)
