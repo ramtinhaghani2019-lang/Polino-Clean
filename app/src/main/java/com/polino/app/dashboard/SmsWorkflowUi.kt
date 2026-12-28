@@ -10,7 +10,11 @@ import androidx.compose.ui.unit.dp
 import com.polino.app.sms.*
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun smsBlockMessage(block: SmsCoordinatorBlock): String = when (block) {
     is SmsCoordinatorBlock.Identity -> when(block.reason) {
@@ -76,47 +80,94 @@ private fun reasonText(reason: SmsReviewReason?): String = when(reason) {
 }
 private fun smsDate(millis: Long): String = DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(millis))
 
+/**
+ * Parent-owned pending list lifecycle. Open/refresh/close are existing UI
+ * actions on Main; the established parent observes [listing], even if the
+ * first read finishes before the dialog's first composition. The parent job
+ * remains the coroutine parent; only the dispatcher is explicitly Main.
+ */
+internal class SmsPendingListController(
+    private val scope:CoroutineScope,
+    private val read:suspend ()->SmsPendingList
+) {
+    var visible by mutableStateOf(false)
+        private set
+    var listing by mutableStateOf<SmsPendingList?>(null)
+        private set
+    private var generation=0L
+    private var activeRead:Job?=null
+    private var disposed=false
+
+    private fun invalidate() {
+        generation++
+        activeRead?.cancel()
+        activeRead=null
+    }
+
+    fun open() {
+        if(disposed || visible) return
+        visible=true
+        reload()
+    }
+
+    fun reload() {
+        if(disposed || !visible) return
+        invalidate()
+        val requested=generation
+        listing=null
+        // Reader performs the bounded metadata SELECT on IO. This explicit
+        // platform Main dispatcher owns publication after the read returns.
+        activeRead=scope.launch(Dispatchers.Main.immediate) {
+            val result=read()
+            if(!disposed && visible && generation==requested) listing=result
+        }
+    }
+
+    fun canSelect(source:SmsSourceToken):Boolean =
+        !disposed && visible && (listing as? SmsPendingList.Available)?.sources?.contains(source)==true
+
+    fun close() {
+        invalidate()
+        visible=false
+        listing=null
+    }
+
+    fun dispose() {
+        disposed=true
+        invalidate()
+    }
+}
+
 /** Shared by Home, Management and SMS Reading; no permission request or implicit write. */
 @Composable
 internal fun SmsReviewActions(workflow: SmsWorkflow, report: SmsScanReport?, scanning: Boolean,
     onContinue: (Long) -> Unit, onLedgerChanged: () -> Unit) {
-    var show by remember { mutableStateOf(false) }
+    val scope=rememberCoroutineScope()
+    val pending=remember(workflow) { SmsPendingListController(scope, workflow::pending) }
+    DisposableEffect(pending) { onDispose { pending.dispose() } }
     if (report != null && report.end != SmsScanEnd.Complete) {
         OutlinedButton(onClick = { onContinue(report.afterRowId) },enabled = !scanning,modifier=Modifier.fillMaxWidth()) {
             Text("ادامه بررسی پیامک‌ها")
         }
     }
-    OutlinedButton(onClick={show=true},enabled=!scanning,modifier=Modifier.fillMaxWidth()) {
+    OutlinedButton(onClick={pending.open()},enabled=!scanning,modifier=Modifier.fillMaxWidth()) {
         Text("بررسی موارد معلق پیامک")
     }
-    if (show) SmsPendingReviewDialog(workflow,onClose={show=false},onLedgerChanged=onLedgerChanged)
+    if (pending.visible) SmsPendingReviewDialog(workflow,pending,pending.listing,onClose={pending.close()},onLedgerChanged=onLedgerChanged)
 }
 
 @Composable
-internal fun SmsPendingReviewDialog(workflow: SmsWorkflow,onClose:()->Unit,onLedgerChanged:()->Unit) {
+internal fun SmsPendingReviewDialog(workflow: SmsWorkflow,pending:SmsPendingListController,listing:SmsPendingList?,
+    onClose:()->Unit,onLedgerChanged:()->Unit) {
     val scope = rememberCoroutineScope()
-    var listing by remember(workflow) { mutableStateOf<SmsPendingList?>(null) }
-    var generation by remember(workflow) { mutableLongStateOf(0L) }
     val latestLedgerChanged by rememberUpdatedState(onLedgerChanged)
     var plan by remember(workflow) { mutableStateOf<SmsCoordinatorPendingPlan?>(null) }
     var confirmedAction by remember(workflow) { mutableStateOf<SmsPendingAction?>(null) }
     var busy by remember(workflow) { mutableStateOf(false) }
     var message by remember(workflow) { mutableStateOf("") }
 
-    // One generation owns the UI result. Retrying cancels the previous read;
-    // closing disposes the effect. Loading does not disable retry or close.
-    fun requestReload() {
-        listing=null
-        generation++
-    }
-    val requested=generation
-    LaunchedEffect(workflow, requested) {
-        val result=workflow.pending()
-        if (generation == requested) listing=result
-    }
-
     fun select(source: SmsSourceToken) {
-        if (busy || listing !is SmsPendingList.Available) return
+        if (busy || !pending.canSelect(source)) return
         busy=true; message=""; confirmedAction=null; plan=null
         scope.launch {
             try {
@@ -147,7 +198,9 @@ internal fun SmsPendingReviewDialog(workflow: SmsWorkflow,onClose:()->Unit,onLed
                 // Notify the caller of the completed operation without waiting for
                 // the unrelated metadata reload. A failed/timed reload must not
                 // hide a committed outcome or keep the review busy.
-                try { latestLedgerChanged() } finally { requestReload() }
+                try { latestLedgerChanged() } finally {
+                    withContext(Dispatchers.Main.immediate) { pending.reload() }
+                }
             } finally { busy=false }
         }
     }
@@ -209,7 +262,7 @@ internal fun SmsPendingReviewDialog(workflow: SmsWorkflow,onClose:()->Unit,onLed
             if(confirmedAction!=null) Button(onClick={apply()},enabled=!busy) {
                 Text(if(confirmedAction==SmsPendingAction.RECORD_SEPARATELY) "تأیید ثبت جداگانه" else "تأیید رد")
             } else if(plan==null) TextButton(onClick={
-                if(!busy) requestReload()
+                if(!busy) pending.reload()
             },enabled=!busy){Text("تازه‌سازی")}
         },
         dismissButton={

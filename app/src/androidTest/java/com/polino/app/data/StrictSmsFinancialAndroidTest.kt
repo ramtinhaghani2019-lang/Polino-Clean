@@ -11,6 +11,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.polino.app.BuildConfig
 import com.polino.app.dashboard.SmsReviewActions
+import com.polino.app.dashboard.SmsPendingListController
 import com.polino.app.sms.*
 import java.util.UUID
 import kotlinx.coroutines.*
@@ -130,6 +131,75 @@ class StrictSmsFinancialAndroidTest {
             assertTrue(merge.apply(target) is V3MergeApply.Applied)
             assertEquals(after,snapshot(target))
         } finally {db.close();target.close();access.remove();ctx.deleteDatabase(name);ctx.deleteDatabase(targetName)}
+    }
+
+    @Test fun establishedControllerImmediateReturnAndRepeatedRealFirstOpens()=runBlocking {
+        val ctx=context()
+        // Deterministic immediate return before any dialog composition: the
+        // already-established controller must retain the result, not lose it
+        // when a child is subsequently mounted. Real UI/thread, no fake ledger.
+        val mainScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+        try {
+            composeRule.runOnUiThread {
+                val expected=SmsPendingList.Available(emptyList(),false)
+                var reads=0
+                val controller=SmsPendingListController(mainScope) { reads++; expected }
+                controller.open()
+                assertTrue(controller.visible)
+                assertSame(expected,controller.listing)
+                assertEquals(1,reads)
+                controller.open() // duplicate open must not launch again
+                assertEquals(1,reads)
+                controller.close()
+                assertFalse(controller.visible)
+                assertNull(controller.listing)
+                controller.open()
+                assertSame(expected,controller.listing)
+                assertEquals(2,reads)
+                controller.close()
+                controller.dispose()
+                controller.open()
+                assertFalse(controller.visible)
+                assertEquals(2,reads)
+            }
+        } finally { mainScope.cancel() }
+
+        // Real shared entry/Room/provider, five independent first opens. No
+        // refresh substitute is accepted, and every review is abandoned with
+        // the exact original ledger/provenance unchanged.
+        val name="stage136_fixture_"+UUID.randomUUID()
+        val db=Room.databaseBuilder(ctx,PolinoDatabase::class.java,name).build();val access=FixtureAccess()
+        try {
+            seed(db)
+            val coordinator=SmsIngestionCoordinator(db,access,ContentResolverSmsSource(ctx.contentResolver,uri()))
+            val pendingTrace=FixturePendingReadTrace(db)
+            val workflow=SmsWorkflow(db,coordinator,{true},pendingTrace.reader()){SmsAddressDiscovery.Complete(emptyList(),0)}
+            val report=coordinator.scan(true,SmsScanBudget(pageSize=1,maxRows=1),startAfterRowId=102L)
+            assertEquals(SmsScanCounts(pending=1),report.counts)
+            assertEquals(103L,report.afterRowId)
+            val initial=snapshot(db)
+            composeRule.setContent {
+                MaterialTheme {SmsReviewActions(workflow,null,false,onContinue={},onLedgerChanged={fail("No commit in first-open test")})}
+            }
+            repeat(5) { cycle ->
+                tap("بررسی موارد معلق پیامک")
+                try {
+                    tap("بررسی مورد ۱")
+                } catch(original:Throwable) {
+                    throw AssertionError("First control missing in independent open ${cycle+1}; "+
+                        pendingTrace.summary()+"\n"+fixturePendingUiSnapshot(composeRule),original)
+                }
+                requireText("مبلغ دقیق در دفتر کلِ تومان صحیح قابل نمایش نیست")
+                composeRule.onNodeWithText("ثبت جداگانه",substring=false).assertIsNotEnabled()
+                assertEquals((cycle+1) to (cycle+1),pendingTrace.counts())
+                assertEquals(initial,snapshot(db))
+                tap("بازگشت")
+                tap("بستن")
+                composeRule.onAllNodes(hasText("تازه‌سازی",substring=false)).assertCountEquals(0)
+            }
+            assertEquals(5 to 5,pendingTrace.counts())
+            assertEquals(initial,snapshot(db))
+        } finally {db.close();access.remove();ctx.deleteDatabase(name)}
     }
 
     @Test fun actualSharedDialogNonrepresentableAmountDisablesRecordAndRequiresDismissConfirm()=runBlocking{

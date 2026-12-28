@@ -82,6 +82,7 @@ EXPECTED = {
     ),
     "StrictSmsFinancialAndroidTest": (
         "actualSharedDialogNonrepresentableAmountDisablesRecordAndRequiresDismissConfirm",
+        "establishedControllerImmediateReturnAndRepeatedRealFirstOpens",
         "realProviderScanExactAmountsAndAmbiguousPendingNoWrongLedgerThenV4RoundTrip",
     ),
     "V3BackupUiTest": (

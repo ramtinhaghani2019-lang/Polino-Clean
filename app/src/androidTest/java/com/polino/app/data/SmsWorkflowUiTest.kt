@@ -57,6 +57,7 @@ internal class FixturePendingReadTrace(private val db: PolinoDatabase) {
             failed.incrementAndGet();throw e
         }
     })
+    fun counts():Pair<Int,Int> = entered.get() to returned.get()
     fun summary():String="entered=${entered.get()} returned=${returned.get()} cancelled=${cancelled.get()} "+
         "failed=${failed.get()} lastRowCount=${rows.get()} lastStartedMs=${lastStart.get()} lastReturnedMs=${lastReturn.get()}"
 }
