@@ -95,17 +95,28 @@ internal fun SmsReviewActions(workflow: SmsWorkflow, report: SmsScanReport?, sca
 @Composable
 internal fun SmsPendingReviewDialog(workflow: SmsWorkflow,onClose:()->Unit,onLedgerChanged:()->Unit) {
     val scope = rememberCoroutineScope()
-    var listing by remember { mutableStateOf<SmsPendingList?>(null) }
-    var plan by remember { mutableStateOf<SmsCoordinatorPendingPlan?>(null) }
-    var confirmedAction by remember { mutableStateOf<SmsPendingAction?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
+    var listing by remember(workflow) { mutableStateOf<SmsPendingList?>(null) }
+    var generation by remember(workflow) { mutableLongStateOf(0L) }
+    val latestLedgerChanged by rememberUpdatedState(onLedgerChanged)
+    var plan by remember(workflow) { mutableStateOf<SmsCoordinatorPendingPlan?>(null) }
+    var confirmedAction by remember(workflow) { mutableStateOf<SmsPendingAction?>(null) }
+    var busy by remember(workflow) { mutableStateOf(false) }
+    var message by remember(workflow) { mutableStateOf("") }
 
-    suspend fun reload() { listing=workflow.pending() }
-    LaunchedEffect(workflow) { reload() }
+    // One generation owns the UI result. Retrying cancels the previous read;
+    // closing disposes the effect. Loading does not disable retry or close.
+    fun requestReload() {
+        listing=null
+        generation++
+    }
+    val requested=generation
+    LaunchedEffect(workflow, requested) {
+        val result=workflow.pending()
+        if (generation == requested) listing=result
+    }
 
     fun select(source: SmsSourceToken) {
-        if (busy) return
+        if (busy || listing !is SmsPendingList.Available) return
         busy=true; message=""; confirmedAction=null; plan=null
         scope.launch {
             try {
@@ -133,8 +144,10 @@ internal fun SmsPendingReviewDialog(workflow: SmsWorkflow,onClose:()->Unit,onLed
                     }
                 }
                 plan=null; confirmedAction=null
-                reload()
-                onLedgerChanged()
+                // Notify the caller of the completed operation without waiting for
+                // the unrelated metadata reload. A failed/timed reload must not
+                // hide a committed outcome or keep the review busy.
+                try { latestLedgerChanged() } finally { requestReload() }
             } finally { busy=false }
         }
     }
@@ -151,7 +164,8 @@ internal fun SmsPendingReviewDialog(workflow: SmsWorkflow,onClose:()->Unit,onLed
                     Text("فقط اطلاعات استخراج‌شده نمایش داده می‌شود. هیچ موردی بدون تصمیم شما ثبت یا رد نمی‌شود.")
                     when(val rows=listing) {
                         null -> Text("در حال خواندن فهرست…")
-                        SmsPendingList.Failed -> Text("خواندن فهرست ناموفق بود.")
+                        SmsPendingList.Failed -> Text("خواندن فهرست ناموفق بود؛ دوباره تلاش کنید.")
+                        SmsPendingList.TimedOut -> Text("زمان خواندن فهرست به پایان رسید؛ دوباره تلاش کنید.")
                         is SmsPendingList.Available -> {
                             if(rows.sources.isEmpty()) Text("مورد معلق وجود ندارد.")
                             if(rows.more) Text("فقط ۱۰۰ مورد نخست نمایش داده می‌شود؛ پس از رسیدگی تازه‌سازی کنید.")
@@ -195,7 +209,7 @@ internal fun SmsPendingReviewDialog(workflow: SmsWorkflow,onClose:()->Unit,onLed
             if(confirmedAction!=null) Button(onClick={apply()},enabled=!busy) {
                 Text(if(confirmedAction==SmsPendingAction.RECORD_SEPARATELY) "تأیید ثبت جداگانه" else "تأیید رد")
             } else if(plan==null) TextButton(onClick={
-                if(!busy) { busy=true; scope.launch { try { reload() } finally { busy=false } } }
+                if(!busy) requestReload()
             },enabled=!busy){Text("تازه‌سازی")}
         },
         dismissButton={

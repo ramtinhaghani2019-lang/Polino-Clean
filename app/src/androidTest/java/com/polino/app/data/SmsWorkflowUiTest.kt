@@ -170,6 +170,7 @@ class SmsWorkflowUiTest {
                 val probeOutcome=when(probe) {
                     null -> "timeout"
                     SmsPendingList.Failed -> "failed"
+                    SmsPendingList.TimedOut -> "timed out"
                     is SmsPendingList.Available -> "available count=${probe.sources.size}"
                 }
                 throw AssertionError("Initial shared-dialog pending read did not deliver actual control; "+
@@ -224,6 +225,96 @@ class SmsWorkflowUiTest {
             assertEquals(4,db.smsProvenanceDao().all().count{it.status==SmsBindingStatus.RECORDED.name})
             assertEquals("keep",db.transactionDao().getAll().single{it.id=="fixture-old"}.note)
             assertTrue(refreshes.get()>=2)
+        } finally {db.close();access.remove();ctx.deleteDatabase(name)}
+    }
+
+    @Test fun actualPendingReadTimeoutFailureRetryAndCloseDoNotHideCommittedDismissal()=runBlocking {
+        val ctx=context();val name="stage136_fixture_"+UUID.randomUUID()
+        val db=Room.databaseBuilder(ctx,PolinoDatabase::class.java,name).build();val access=FixtureAccess()
+        try {
+            db.withTransaction {
+                db.accountDao().upsert(AccountEntity("main","Fixture"))
+                db.categoryDao().upsert(CategoryEntity("سایر",false))
+            }
+            val coordinator=SmsIngestionCoordinator(db,access,ContentResolverSmsSource(ctx.contentResolver,uri("strict-financial")))
+            val report=coordinator.scan(true,SmsScanBudget(pageSize=1,maxRows=1),startAfterRowId=102L)
+            assertEquals(SmsScanCounts(pending=1),report.counts)
+            assertEquals(103L,report.afterRowId)
+            val original=db.smsProvenanceDao().all().single()
+            val calls=AtomicInteger()
+            val cancelled=AtomicInteger()
+            val refreshed=AtomicInteger()
+            // Cooperative, deterministic timeout/failure controls only the metadata
+            // read; successful iterations execute the real disposable Room SELECT.
+            val reader=SmsPendingReader({
+                when(calls.incrementAndGet()) {
+                    1,3,6,8 -> try { awaitCancellation() } finally { cancelled.incrementAndGet() }
+                    4 -> throw IllegalStateException("synthetic metadata read failure")
+                    else -> db.smsProvenanceDao().pending(101)
+                }
+            },timeoutMillis=3500L)
+            val workflow=SmsWorkflow(db,coordinator,{true},reader){SmsAddressDiscovery.Complete(emptyList(),0)}
+            composeRule.setContent {
+                MaterialTheme { SmsReviewActions(workflow,null,false,onContinue={},onLedgerChanged={refreshed.incrementAndGet()}) }
+            }
+            tap("بررسی موارد معلق پیامک")
+            requireText("زمان خواندن فهرست به پایان رسید")
+            assertEquals(1,calls.get())
+            assertEquals(original,db.smsProvenanceDao().all().single())
+            assertTrue(db.transactionDao().getAll().isEmpty())
+            tap("تازه‌سازی")
+            tap("بررسی مورد ۱")
+            requireText("مبلغ دقیق در دفتر کلِ تومان صحیح قابل نمایش نیست")
+            tap("رد این مورد")
+            assertEquals(original,db.smsProvenanceDao().all().single())
+            tap("تأیید رد")
+            requireText("مورد رد شد")
+            assertEquals(1,refreshed.get())
+            awaitState{db.smsProvenanceDao().all().single().status==SmsBindingStatus.DISMISSED.name}
+            requireText("زمان خواندن فهرست به پایان رسید")
+            assertEquals(3,calls.get())
+            assertEquals(2,cancelled.get())
+            assertEquals(1,refreshed.get())
+            assertNull(db.smsProvenanceDao().all().single().transactionId)
+            assertTrue(db.transactionDao().getAll().isEmpty())
+            tap("تازه‌سازی")
+            requireText("خواندن فهرست ناموفق بود")
+            requireText("مورد رد شد")
+            assertEquals(4,calls.get())
+            tap("تازه‌سازی")
+            requireText("مورد معلق وجود ندارد")
+            requireText("مورد رد شد")
+            assertEquals(5,calls.get())
+            tap("بستن")
+
+            // A new dialog can close while its read is in flight; this
+            // cancels that generation, and reopening obtains a fresh list.
+            tap("بررسی موارد معلق پیامک")
+            composeRule.waitUntil(10000){calls.get()==6}
+            requireText("در حال خواندن فهرست")
+            tap("بستن")
+            composeRule.waitUntil(10000){cancelled.get()==3}
+            composeRule.onAllNodes(hasText("تازه‌سازی",substring=false)).assertCountEquals(0)
+            tap("بررسی موارد معلق پیامک")
+            requireText("مورد معلق وجود ندارد")
+            assertEquals(7,calls.get())
+            assertEquals(1,refreshed.get())
+            assertEquals(SmsBindingStatus.DISMISSED.name,db.smsProvenanceDao().all().single().status)
+            assertTrue(db.transactionDao().getAll().isEmpty())
+            tap("بستن")
+
+            // Explicit refresh while loading likewise supersedes the older
+            // generation and cannot overwrite the fresh empty result.
+            tap("بررسی موارد معلق پیامک")
+            composeRule.waitUntil(10000){calls.get()==8}
+            requireText("در حال خواندن فهرست")
+            tap("تازه‌سازی")
+            requireText("مورد معلق وجود ندارد")
+            composeRule.waitUntil(10000){cancelled.get()==4}
+            assertEquals(9,calls.get())
+            assertEquals(1,refreshed.get())
+            composeRule.onAllNodes(hasText("زمان خواندن فهرست به پایان رسید",substring=true)).assertCountEquals(0)
+            tap("بستن")
         } finally {db.close();access.remove();ctx.deleteDatabase(name)}
     }
 

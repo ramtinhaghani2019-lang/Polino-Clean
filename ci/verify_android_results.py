@@ -66,6 +66,7 @@ EXPECTED = {
     ),
     "SmsWorkflowUiTest": (
         "actualAddressOnlyDiscoveryReportsPartialAndDeniedWithoutLedgerMutation",
+        "actualPendingReadTimeoutFailureRetryAndCloseDoNotHideCommittedDismissal",
         "actualSharedReviewDialogRequiresExplicitConfirmRequeriesAndContinues",
     ),
     "SmsProviderAdapterAndroidTest": (
