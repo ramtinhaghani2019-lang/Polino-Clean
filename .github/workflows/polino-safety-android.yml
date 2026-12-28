@@ -41,6 +41,9 @@ jobs:
           api-level: ${{ matrix.api }}
           arch: x86_64
           target: google_apis
+          # Large real hardware profile ONLY for the isolated diagnostic class;
+          # every existing scenario retains the runner's default profile.
+          profile: ${{ matrix.scenario == 'TransactionEditCopySafetyAndroidTest' && 'pixel_7_pro' || '' }}
           disable-animations: true
           script: |
             adb -s emulator-5554 shell getprop ro.build.version.sdk > "$RUNNER_TEMP/polino-api-before.txt"
