@@ -195,6 +195,34 @@ class ManualEntrySafetyAndroidTest {
                 // Case 2: choose a real account, enter optional fields, then remove the reviewed account.
                 setDetails()
                 tap("Fixture Entry Account")
+                val reviewedAccount=db.accountDao().getAll().single{it.id==account}
+                db.accountDao().upsert(reviewedAccount.copy(name="Fixture Renamed Account"))
+                val beforeRename=repository.getAll().size
+                tap(save)
+                assertEquals(beforeRename,awaitObservation("renamed account stale",beforeRename,"حساب انتخاب‌شده دیگر معتبر نیست.").size)
+                requireText("حساب انتخاب‌شده دیگر معتبر نیست.")
+                verifyDetails()
+                // See actual refreshed label, but do not perform a selection action.
+                requireText("Fixture Renamed Account")
+                marker("same-ID rename refreshed; attempt without reselect")
+                tap(save)
+                val unreviewedRename=awaitObservation("renamed account no reselect",beforeRename,"حساب را انتخاب کنید.")
+                if(unreviewedRename.size!=beforeRename) {
+                    defects += "Same-ID account rename accepted without reselect"
+                    val wrong=unreviewedRename.filter { it.accountId==account }.single()
+                    assertEquals(1L,wrong.amount)
+                    assertEquals("Fixture manual title",wrong.title)
+                    assertEquals("Fixture manual note",wrong.note)
+                    assertEquals("Fixture manual store",wrong.store)
+                    marker("same-ID rename wrong committed row preserves exact reviewed fields")
+                    awaitDismiss()
+                    open()
+                    setDetails()
+                } else {
+                    requireText("حساب را انتخاب کنید.")
+                    verifyDetails()
+                }
+                tap("Fixture Renamed Account")
                 db.accountDao().deleteById(account)
                 val beforeStale=repository.getAll().size
                 tap(save)
@@ -239,6 +267,40 @@ class ManualEntrySafetyAndroidTest {
                 assertEquals(beforeUnselectedCategory,awaitObservation("unselected category",beforeUnselectedCategory,"دسته را انتخاب کنید.").size)
                 requireText("دسته را انتخاب کنید.")
                 tap(category)
+                setDetails()
+                val reviewedCategory=db.categoryDao().getAll().single{it.name==category}
+                db.categoryDao().upsert(CategoryEntity("Fixture parent expense",false))
+                db.categoryDao().upsert(reviewedCategory.copy(parentId="Fixture parent expense"))
+                val beforeParentRows=repository.getAll()
+                val beforeParentChange=beforeParentRows.size
+                tap(save)
+                assertEquals(beforeParentChange,awaitObservation("same-key category changed parent stale",beforeParentChange,"دسته انتخاب‌شده دیگر معتبر نیست.").size)
+                requireText("دسته انتخاب‌شده دیگر معتبر نیست.")
+                verifyDetails()
+                // Reveal the actual refreshed parent group, without a category selection.
+                tap("همه دسته‌ها")
+                requireText("Fixture parent expense")
+                requireText(category)
+                marker("same-key category changed parent; attempt without reselect")
+                tap(save)
+                val unreviewedCategory=awaitObservation("category parent no reselect",beforeParentChange,"دسته را انتخاب کنید.")
+                if(unreviewedCategory.size!=beforeParentChange) {
+                    defects += "Same-key category parent change accepted without reselect"
+                    val wrong=unreviewedCategory.filter { row -> beforeParentRows.none{it.id==row.id} }.single()
+                    assertEquals(1L,wrong.amount)
+                    assertEquals(reserve,wrong.accountId)
+                    assertEquals(category,wrong.category)
+                    assertEquals("Fixture manual title",wrong.title)
+                    assertEquals("Fixture manual note",wrong.note)
+                    assertEquals("Fixture manual store",wrong.store)
+                    marker("same-key parent change wrong committed row preserves exact reviewed fields")
+                    awaitDismiss()
+                    open(chooseCategory=false)
+                    tap("Fixture Reserve Account")
+                } else {
+                    requireText("دسته را انتخاب کنید.")
+                }
+                tap(category)
                 db.categoryDao().deleteByName(category)
                 val beforeCategory=repository.getAll().size
                 tap(save)
@@ -262,11 +324,11 @@ class ManualEntrySafetyAndroidTest {
                 assertEquals(beforeOverflow,awaitObservation("overflow amount",beforeOverflow,"مبلغ مثبت و صحیح را وارد کنید.").size)
                 requireText("مبلغ مثبت و صحیح را وارد کنید.")
                 requireText("9999999999999999999")
+                assertTrue(defects.joinToString("; "),defects.isEmpty())
                 assertEquals(1,repository.getAll().size)
                 assertEquals(valid.singleOrNull(),repository.getAll().singleOrNull())
                 assertTrue(db.accountDao().getAll().none { it.id=="main" })
                 assertTrue(db.categoryDao().getAll().none { it.name==category })
-                assertTrue(defects.joinToString("; "),defects.isEmpty())
             }
         } finally { db.close(); repository.closeReceiverRepository() }
     }
