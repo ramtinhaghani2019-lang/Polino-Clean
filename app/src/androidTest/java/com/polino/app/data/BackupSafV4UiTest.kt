@@ -19,7 +19,6 @@ import com.polino.app.backup.writeBackupFile
 import com.polino.app.backup.listBackupFiles
 import com.polino.app.backup.backupDir
 import java.io.File
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -88,16 +87,6 @@ class BackupSafV4UiTest {
             composeRule.waitForIdle()
         }
 
-        suspend fun awaitState(description: String, condition: suspend () -> Boolean) {
-            repeat(80) {
-                if (condition()) return
-                delay(250)
-            }
-            fail("Timeout waiting for $description")
-        }
-
-
-
         fun pickerDiagnostics(): String {
             val xml = ByteArrayOutputStream()
             runCatching { device.dumpWindowHierarchy(xml) }
@@ -151,14 +140,24 @@ class BackupSafV4UiTest {
         }
 
         ActivityScenario.launch(MainActivity::class.java).use {
-            awaitState("dashboard startup") {
-                context.getSharedPreferences("polino_finance_v1", Context.MODE_PRIVATE)
-                    .getBoolean("sms_pattern_seeds_v1", false)
+            marker("actual MainActivity launched; waiting for dashboard startup with v2 clock")
+            try {
+                // v2 queues composition effects. Use its auto-advancing wait, not
+                // wall-clock delay polling that leaves the test scheduler undriven.
+                composeRule.waitUntil(timeoutMillis = 20_000) {
+                    context.getSharedPreferences("polino_finance_v1", Context.MODE_PRIVATE)
+                        .getBoolean("sms_pattern_seeds_v1", false)
+                }
+            } catch (e: Throwable) {
+                val diagnostics = runCatching { pickerDiagnostics() }.getOrDefault("Device hierarchy unavailable")
+                throw AssertionError("Timeout waiting for dashboard startup\n$diagnostics", e)
             }
+            marker("actual dashboard startup marker observed")
             listOf("com.android.permissioncontroller", "com.google.android.permissioncontroller", "com.android.packageinstaller").forEach { pkg ->
                 device.findObject(By.res(pkg, "permission_deny_button"))?.click()
             }
             assertTrue(inspectBackupDocument(SAF_FIXTURE_JSON) is BackupDocument.V4)
+            requireText("مدیریت")
             tap("مدیریت")
             requireText("مدیریت مالی")
             tap("پشتیبان‌گیری و دارایی")
