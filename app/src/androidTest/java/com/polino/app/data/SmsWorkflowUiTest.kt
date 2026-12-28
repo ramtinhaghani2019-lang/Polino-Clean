@@ -8,6 +8,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.withTransaction
@@ -29,6 +30,81 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+
+/** Passive test-only trace for the existing real metadata SELECT. SQL arguments,
+ * source tokens, provider content and actual user data are never captured. */
+internal class FixturePendingReadTrace(private val db: PolinoDatabase) {
+    private val entered=AtomicInteger()
+    private val returned=AtomicInteger()
+    private val cancelled=AtomicInteger()
+    private val failed=AtomicInteger()
+    private val rows=AtomicInteger(-1)
+    private val lastStart=java.util.concurrent.atomic.AtomicLong(-1L)
+    private val lastReturn=java.util.concurrent.atomic.AtomicLong(-1L)
+    fun reader()=SmsPendingReader({
+        lastStart.set(android.os.SystemClock.elapsedRealtime())
+        entered.incrementAndGet()
+        try {
+            // Identical DAO call and bound used by SmsWorkflow's production reader.
+            val result=db.smsProvenanceDao().pending(101)
+            rows.set(result.size)
+            lastReturn.set(android.os.SystemClock.elapsedRealtime())
+            returned.incrementAndGet()
+            result
+        } catch(c: CancellationException) {
+            cancelled.incrementAndGet();throw c
+        } catch(e: Exception) {
+            failed.incrementAndGet();throw e
+        }
+    })
+    fun summary():String="entered=${entered.get()} returned=${returned.get()} cancelled=${cancelled.get()} "+
+        "failed=${failed.get()} lastRowCount=${rows.get()} lastStartedMs=${lastStart.get()} lastReturnedMs=${lastReturn.get()}"
+}
+
+/** Actual synthetic screen only. A diagnostic retry can never rescue the
+ * first-load gate: both callers unconditionally rethrow the original failure. */
+@OptIn(ExperimentalTestApi::class)
+internal fun fixturePendingUiSnapshot(rule:ComposeContentTestRule):String {
+    val tree=runCatching {
+        val roots=rule.onAllNodes(isRoot(),useUnmergedTree=true)
+        (0 until roots.fetchSemanticsNodes().size).joinToString("\n"){roots[it].printToString(25)}
+    }.getOrDefault("Compose roots unavailable")
+    val device=runCatching {
+        val out=ByteArrayOutputStream()
+        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).dumpWindowHierarchy(out)
+        out.toString("UTF-8").take(24000)
+    }.getOrDefault("Device hierarchy unavailable")
+    return "$tree\n$device"
+}
+
+@OptIn(ExperimentalTestApi::class)
+internal fun fixturePendingDiagnosticRetry(rule:ComposeContentTestRule,trace:FixturePendingReadTrace):String {
+    val before=trace.summary()
+    val outcome=runCatching {
+        val control=hasText("تازه‌سازی",substring=false) and hasClickAction()
+        val actualRow=hasText("بررسی مورد ۱",substring=true) and hasClickAction()
+        val timeout=hasText("زمان خواندن فهرست به پایان رسید",substring=true)
+        val failed=hasText("خواندن فهرست ناموفق بود",substring=true)
+        val empty=hasText("مورد معلق وجود ندارد",substring=true)
+        fun exists(matcher:SemanticsMatcher)=rule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
+        if(exists(actualRow)) "actual first control appeared before diagnostic retry"
+        else if(!exists(control)) "refresh control unavailable"
+        else {
+            // Use the real UI control only. We do not select, settle, dismiss,
+            // modify provider rows, fake a response, or pass on retry.
+            rule.onAllNodes(control)[0].assertIsDisplayed().performClick()
+            rule.waitUntil(10000){exists(actualRow)||exists(timeout)||exists(failed)||exists(empty)}
+            when {
+                exists(actualRow) -> "actual first control visible after diagnostic refresh"
+                exists(timeout) -> "typed timeout after diagnostic refresh"
+                exists(failed) -> "typed failure after diagnostic refresh"
+                exists(empty) -> "empty list after diagnostic refresh"
+                else -> "no terminal visible state"
+            }
+        }
+    }.getOrElse { "diagnostic refresh did not observe a terminal state: ${it.javaClass.simpleName}" }
+    return "beforeRetry: $before; afterRetry: ${trace.summary()}; $outcome\n${fixturePendingUiSnapshot(rule)}"
+}
 
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -130,7 +206,8 @@ class SmsWorkflowUiTest {
             }
             val coordinator=SmsIngestionCoordinator(db,access,source)
             val allowed=java.util.concurrent.atomic.AtomicBoolean(true) // injected fixture predicate, no Android permission change
-            val workflow=SmsWorkflow(db,coordinator,{allowed.get()}){discoverSmsAddresses(ctx.contentResolver,uri=uri("address-only"))}
+            val pendingTrace=FixturePendingReadTrace(db)
+            val workflow=SmsWorkflow(db,coordinator,{allowed.get()},pendingTrace.reader()){discoverSmsAddresses(ctx.contentResolver,uri=uri("address-only"))}
             val initial=coordinator.scan(true,SmsScanBudget(pageSize=2,maxRows=2))
             assertEquals(SmsScanCounts(pending=2),initial.counts)
             assertEquals(SmsScanEnd.Bounded(SmsScanBound.ROWS),initial.end)
@@ -166,18 +243,27 @@ class SmsWorkflowUiTest {
                 val failedAt=android.os.SystemClock.elapsedRealtime()
                 val beforeProbe=pendingQueries.get()
                 val lastBeforeProbe=lastPendingQueryMillis.get()
+                val traceBeforeProbe=pendingTrace.summary()
+                val initialUi=fixturePendingUiSnapshot(composeRule)
+                val probeStartedAt=android.os.SystemClock.elapsedRealtime()
                 val probe=withTimeoutOrNull(4000L) { workflow.pending() }
+                val probeElapsed=android.os.SystemClock.elapsedRealtime()-probeStartedAt
+                val probeQueryCount=pendingQueries.get()-beforeProbe
                 val probeOutcome=when(probe) {
                     null -> "timeout"
                     SmsPendingList.Failed -> "failed"
                     SmsPendingList.TimedOut -> "timed out"
                     is SmsPendingList.Available -> "available count=${probe.sources.size}"
                 }
+                val traceAfterProbe=pendingTrace.summary()
+                val retryDiagnostic=fixturePendingDiagnosticRetry(composeRule,pendingTrace)
                 throw AssertionError("Initial shared-dialog pending read did not deliver actual control; "+
                     "elapsedMillis=${failedAt-openedAt}; beforeDialogQueries=$beforeDialogQueryCount; "+
                     "beforeProbeQueries=$beforeProbe; lastBeforeProbeSinceOpenMillis=${lastBeforeProbe-openedAt}; "+
-                    "probeResult=$probeOutcome; probeQueries=${pendingQueries.get()-beforeProbe}; "+
-                    "probeElapsedMillis=${android.os.SystemClock.elapsedRealtime()-failedAt}", original)
+                    "probeResult=$probeOutcome; probeQueries=$probeQueryCount; "+
+                    "probeElapsedMillis=$probeElapsed; "+
+                    "traceBeforeProbe=$traceBeforeProbe; traceAfterProbe=$traceAfterProbe\n"+
+                    "initialUi:\n$initialUi\nexplicit diagnostic retry:\n$retryDiagnostic", original)
             }
             requireText("تراکنش مشابه قبلی")
             requireText("Fixture account")

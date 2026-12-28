@@ -138,7 +138,8 @@ class StrictSmsFinancialAndroidTest {
         try {
             seed(db)
             val coordinator=SmsIngestionCoordinator(db,access,ContentResolverSmsSource(ctx.contentResolver,uri()))
-            val workflow=SmsWorkflow(db,coordinator,{true}){SmsAddressDiscovery.Complete(emptyList(),0)}
+            val pendingTrace=FixturePendingReadTrace(db)
+            val workflow=SmsWorkflow(db,coordinator,{true},pendingTrace.reader()){SmsAddressDiscovery.Complete(emptyList(),0)}
             val report=coordinator.scan(true,SmsScanBudget(pageSize=1,maxRows=1),startAfterRowId=102L)
             assertEquals(SmsScanCounts(pending=1),report.counts)
             assertEquals(103L,report.afterRowId)
@@ -147,7 +148,15 @@ class StrictSmsFinancialAndroidTest {
                 MaterialTheme {SmsReviewActions(workflow,null,false,onContinue={},onLedgerChanged={})}
             }
             tap("بررسی موارد معلق پیامک")
-            tap("بررسی مورد ۱")
+            try {
+                tap("بررسی مورد ۱")
+            } catch(original:Throwable) {
+                val traceBeforeRetry=pendingTrace.summary()
+                val initialUi=fixturePendingUiSnapshot(composeRule)
+                val retryDiagnostic=fixturePendingDiagnosticRetry(composeRule,pendingTrace)
+                throw AssertionError("First pending-row control missing; initial trace=$traceBeforeRetry\n"+
+                    "initialUi:\n$initialUi\nexplicit diagnostic retry:\n$retryDiagnostic",original)
+            }
             requireText("مبلغ دقیق در دفتر کلِ تومان صحیح قابل نمایش نیست")
             requireText("ثبت جداگانه غیرفعال است")
             composeRule.onNodeWithText("ثبت جداگانه",substring=false).assertIsNotEnabled()
