@@ -174,6 +174,20 @@ class BudgetRawAmountAndroidTest {
         modalTap(category)
         locate(hasText(category) and hasClickAction() and modal(),"actual selected SmartBudget $category")
     }
+    private fun verifySameSelectedCategory(smart:Boolean,category:String) {
+        val match=hasText(category) and hasClickAction() and modal()
+        val current=composeRule.onAllNodes(match).fetchSemanticsNodes()
+        if(smart&&(current.size!=1||runCatching{composeRule.onNode(match).assertIsDisplayed()}.isFailure)){
+            val list=SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and modal()
+            val nodes=composeRule.onAllNodes(list,useUnmergedTree=true).fetchSemanticsNodes()
+            assertEquals("Unique actual live SmartBudget category list",1,nodes.size)
+            marker("actual SmartBudget bounded reveal selected category index=2 listId=${nodes.single().id}")
+            composeRule.onNode(list,useUnmergedTree=true).assertIsDisplayed().performScrollToIndex(2)
+        }
+        locate(match,"actual same reviewed budget category $category").assertIsDisplayed()
+        marker("actual same mounted selected category verified: $category")
+    }
     private fun amountMatcher():SemanticsMatcher=hasSetTextAction() and modal()
     private fun requireAmountLabel(smart:Boolean) {
         val label=if(smart)"سقف بودجه ماهانه (تومان)" else "سقف بودجه به تومان"
@@ -248,6 +262,7 @@ class BudgetRawAmountAndroidTest {
         val cases=listOf(
             Attempt(existing.name,"-100",null),Attempt(decimalNew.name,"1.5",null),
             Attempt(existing.name,"+2",null),Attempt(existing.name,"1,000",null),
+            Attempt(existing.name," ",null),Attempt(existing.name,"x",null),
             Attempt(existing.name,"0",null),Attempt(existing.name,"9223372036854775808",null),
             Attempt(existing.name,"۱۲۳۴۵",12345L),Attempt(validNew.name,"٢٣٤٥٦",23456L),
             Attempt(existing.name,"9223372036854775807",Long.MAX_VALUE))
@@ -276,7 +291,21 @@ class BudgetRawAmountAndroidTest {
                         else {
                             val retained=readRaw(smart)
                             if(retained!=case.raw)problems.add("invalid retained raw '${case.raw}' became '$retained'")
-                            modalTap("انصراف")
+                            if(case.raw=="-100"){
+                                // Validation did not close or replace the actual form.
+                                // Verify its reviewed category, correct only the raw
+                                // value in this same mounted UI, and compare exact V4.
+                                assertEquals(before,after)
+                                verifySameSelectedCategory(smart,case.category)
+                                assertEquals("321",attemptRaw(smart,"321"))
+                                modalTap("ذخیره");assertTrue(awaitOutcome())
+                                val corrected=repository.captureManualBackupV4(budgets)
+                                val expectedRows=before.legacy.budgets.filterNot{sameKey(it,case.category)}+
+                                    BudgetEntity(ym,case.category,321L)
+                                assertEquals(withBudgets(before,expectedRows),corrected)
+                                assertValid(corrected)
+                                marker("actual same mounted budget corrected to exactly 321, reviewed category/month unchanged")
+                            }else modalTap("انصراف")
                         }
                     } else {
                         assertEquals(case.raw,raw);assertTrue(dismissed)

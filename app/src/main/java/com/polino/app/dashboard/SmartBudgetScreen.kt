@@ -44,6 +44,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.polino.app.data.BudgetEntity
 import com.polino.app.data.BudgetRepository
+import com.polino.app.data.parseManualEntryAmount
 import com.polino.app.data.CategoryEntity
 import com.polino.app.data.MoneyTransaction
 import com.polino.app.data.TransactionRepository
@@ -502,11 +503,7 @@ private fun SmartBudgetSheet(
                 item {
                     OutlinedTextField(
                         value = amount,
-                        onValueChange = { newAmount ->
-                            amount = newAmount.filter { char ->
-                                char.isDigit() || char in "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩"
-                            }
-                        },
+                        onValueChange = { newAmount -> amount = newAmount },
                         suffix = { Text("تومان", color = Color(0xFFA855F7)) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
@@ -529,7 +526,7 @@ private fun SmartBudgetSheet(
                         ) { Text("انصراف") }
                         Button(
                             onClick = {
-                                val value = normalizeDigits(amount).toLongOrNull()
+                                val value = parseManualEntryAmount(amount)
                                 when {
                                     category == null -> validation = "دسته را انتخاب کنید."
                                     value == null || value <= 0L -> validation = "مبلغ معتبر وارد کنید."
