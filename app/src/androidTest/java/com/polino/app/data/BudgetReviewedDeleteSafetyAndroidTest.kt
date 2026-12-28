@@ -134,9 +134,31 @@ class BudgetReviewedDeleteSafetyAndroidTest {
         else {tap("گزارش‌ها");requireText("گزارش و بودجه")}
     }
     private data class ObservedCard(val expected:BudgetEntity,val amountText:String,val amountId:Int,val deleteId:Int)
-    private fun observeCard(row:BudgetEntity):ObservedCard {
+    private fun revealRefreshedReportsCardIfClipped(amountText:String) {
+        val amount=hasText(amountText)
+        val current=composeRule.onAllNodes(amount,useUnmergedTree=true).fetchSemanticsNodes()
+        if(current.size==1&&runCatching{composeRule.onNode(amount,useUnmergedTree=true).assertIsDisplayed()}.isSuccess)return
+        assertEquals("Exact refreshed Reports amount already composed but clipped",1,current.size)
+        requireText("گزارش و بودجه").assertIsDisplayed()
+        val list=SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and !modal()
+        val nodes=composeRule.onAllNodes(list,useUnmergedTree=true).fetchSemanticsNodes()
+        assertEquals("Unique actual Reports vertical list",1,nodes.size)
+        val rows=nodes.single().config.getOrNull(SemanticsProperties.CollectionInfo)?.rowCount
+            ?:throw AssertionError(diagnostics("actual Reports list item count"))
+        // Explicit latest review appends the current row last; actual Reports
+        // has the budget button and six following items after that card.
+        val index=rows-8
+        assertTrue("Actual bounded refreshed Reports card index",index>=0&&index<rows)
+        marker("actual clipped latest Reports card one list reveal id=${nodes.single().id} rowCount=$rows index=$index")
+        composeRule.onNode(list,useUnmergedTree=true).assertIsDisplayed().performScrollToIndex(index)
+        composeRule.waitUntil(15000){composeRule.onAllNodes(amount,useUnmergedTree=true).fetchSemanticsNodes().size==1}
+        composeRule.onNode(amount,useUnmergedTree=true).assertIsDisplayed()
+    }
+    private fun observeCard(row:BudgetEntity,refreshedReports:Boolean=false):ObservedCard {
         val spent=if(row.category==existing.name)source.amount else 0L
         val amountText="خرج شده: ${money(spent)} از ${money(row.limitAmount)}"
+        if(refreshedReports)revealRefreshedReportsCardIfClipped(amountText)
         val amount=locate(hasText(amountText),"actual reviewed budget amount",true).fetchSemanticsNode()
         val categoryNodes=composeRule.onAllNodes(hasText(row.category),useUnmergedTree=true).fetchSemanticsNodes()
         val iconNodes=composeRule.onAllNodes(hasContentDescription("حذف بودجه"),useUnmergedTree=true).fetchSemanticsNodes()
@@ -238,7 +260,7 @@ class BudgetReviewedDeleteSafetyAndroidTest {
                     assertEquals(authoritative,repository.captureManualBackupV4(independent))
                     modalTap("نمایش بودجه جدید");awaitModalClosed()
                     val latest=old.copy(limitAmount=9001)
-                    val reviewedLatest=observeCard(latest)
+                    val reviewedLatest=observeCard(latest,refreshedReports=!smart)
                     assertEquals(authoritative,repository.captureManualBackupV4(independent))
                     marker("actual explicit latest budget card9001 displayed, read-only no deletion")
                     actualTrash(reviewedLatest);verifyConfirmation(latest)
@@ -257,7 +279,7 @@ class BudgetReviewedDeleteSafetyAndroidTest {
                     marker("actual second independent update during mounted confirmation9001→9100 preserved")
                     modalTap("نمایش بودجه جدید");awaitModalClosed()
                     val newest=latest.copy(limitAmount=9100)
-                    val newlyReviewed=observeCard(newest)
+                    val newlyReviewed=observeCard(newest,refreshedReports=!smart)
                     actualTrash(newlyReviewed);verifyConfirmation(newest)
                     assertEquals(latestAuthoritative,repository.captureManualBackupV4(independent))
                     modalTap("انصراف");awaitModalClosed()

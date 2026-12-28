@@ -7,3 +7,6 @@ R00 both actual API26/35 Reports+Smart visible old789, independent newer9001 the
 
 ## R01a QA compile correction
 R01 product build succeeded; Android instrumentation compilation failed on duplicate exact imports. Removed only duplicate imports; no product, assertion or workflow modifications. Original failures retained. Fresh full 60-job, 136 Android and 383 JVM matrix required, with raw APK parity expected.
+
+## R01b QA-only latest Reports card reveal
+R01a API35 all three strict, API26 Smart and physical strict, Reports preserved stale 9001 but exact refreshed amount was composed/clipped at top before next independent update. Only explicit latest Reports card observations now conditionally reveal that already-composed exact row once in the unique real Reports vertical list (last budget row; preceding button and six later items), then require displayed amount and original exact card/category/trash and physical predicates. No product/workflow or assertion relaxation; fresh full gate.
