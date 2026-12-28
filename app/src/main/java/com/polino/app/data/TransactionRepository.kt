@@ -129,6 +129,10 @@ internal class TransactionRepository(context: Context) {
     suspend fun saveReviewedManualEntry(input: ReviewedManualEntry): ManualEntrySaveResult =
         insertReviewedManualEntry(database,input)
 
+    /** Shared transaction-edit/copy dialog; authoritative guarded write only. */
+    suspend fun saveReviewedTransaction(input:ReviewedTransactionWrite):ReviewedTransactionStatus =
+        applyReviewedTransactionWrite(database,input)
+
     suspend fun upsert(transaction: MoneyTransaction) {
         dao.upsert(transaction.toEntity())
     }

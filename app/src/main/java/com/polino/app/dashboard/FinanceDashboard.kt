@@ -115,8 +115,11 @@ import com.polino.app.data.CategoryEntity
 import com.polino.app.data.MoneyTransaction
 import com.polino.app.data.RecurringMaterializationResult
 import com.polino.app.data.TransactionRepository
-import com.polino.app.data.expenseCategoryNames
-import com.polino.app.data.incomeCategoryNames
+import com.polino.app.data.ManualEntryChoices
+import com.polino.app.data.ReviewedTransactionKind
+import com.polino.app.data.ReviewedTransactionStatus
+import com.polino.app.data.ReviewedTransactionWrite
+import com.polino.app.data.isManualCategoryAvailable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import java.util.UUID
@@ -255,7 +258,7 @@ fun FinanceDashboard(
             when (val result=repository.materializeDueRecurring(currentYm)) {
                 is RecurringMaterializationResult.Applied -> {
                     if(result.count>0) transactions=repository.getAll()
-                    if(repository.getRecurring().isEmpty()) {
+                    if(transactions.isEmpty() && repository.getRecurring().isEmpty()) {
                         // Preserve the established fresh-install bootstrap only
                         // when no recurring rule exists.
                         accounts=repository.getAccounts()
@@ -784,47 +787,19 @@ fun FinanceDashboard(
         TransactionDialog(
             initial = editing,
             accounts = accounts,
-            initialAccountId = editing?.accountId ?: "main",
-            expenseCategories = expenseCategoryNames(categories),
-            incomeCategories = incomeCategoryNames(categories),
+            allCategories=categories,
+            onReadChoices={repository.readManualEntryChoices()},
             onDismiss = { showDialog = false; editing = null; error = "" },
-            onSave = { title, amount, isIncome, category, dateMillis, note, store, accountId ->
-                val transaction = if (editing == null) {
-                    MoneyTransaction(
-                        id = UUID.randomUUID().toString(),
-                        title = title,
-                        amount = amount,
-                        income = isIncome,
-                        category = category,
-                        dateMillis = dateMillis,
-                        accountId = accountId,
-                        note = note,
-                        store = store
-                    )
-                } else {
-                    editing!!.copy(
-                        title = title,
-                        amount = amount,
-                        income = isIncome,
-                        category = category,
-                        dateMillis = dateMillis,
-                        accountId = accountId,
-                        note = note,
-                        store = store
-                    )
+            onWrite={input ->
+                val result=repository.saveReviewedTransaction(input)
+                if(result==ReviewedTransactionStatus.APPLIED) {
+                    // A committed write is success even if a separate refresh fails.
+                    val refreshed=runCatching { transactions=repository.getAll() }
+                    showDialog=false
+                    editing=null
+                    error=if(refreshed.isSuccess)"" else "تراکنش ثبت شد؛ تازه‌سازی فهرست ناموفق بود."
                 }
-                val ok = runCatching {
-                    repository.upsert(transaction)
-                    transactions = repository.getAll()
-                }.isSuccess
-                if (ok) {
-                    showDialog = false
-                    editing = null
-                    error = ""
-                } else {
-                    error = "ذخیره اطلاعات ناموفق بود. دوباره تلاش کنید."
-                }
-                ok
+                result
             },
             onDelete = { target ->
                 val ok = runCatching {
@@ -838,20 +813,6 @@ fun FinanceDashboard(
                     error = "حذف اطلاعات ناموفق بود. دوباره تلاش کنید."
                     showDialog = false
                     editing = null
-                }
-                ok
-            },
-            onDuplicate = { source ->
-                val copy = source.copy(id = UUID.randomUUID().toString())
-                val ok = runCatching {
-                    repository.upsert(copy)
-                    transactions = repository.getAll()
-                }.isSuccess
-                if (ok) {
-                    showDialog = false
-                    editing = null
-                } else {
-                    error = "تکثیر اطلاعات ناموفق بود. دوباره تلاش کنید."
                 }
                 ok
             }
@@ -942,8 +903,9 @@ fun TransactionsScreen(onBack: () -> Unit) {
         runCatching {
             repository.migrateIfNeeded()
             transactions = repository.getAll()
-            accounts = repository.getAccounts()
-            categories = repository.getCategories()
+            val choices=repository.readManualEntryChoices()
+            accounts=choices.accounts
+            categories=choices.categories
         }.onFailure {
             error = "بارگذاری اطلاعات ناموفق بود. دوباره تلاش کنید."
         }
@@ -1098,47 +1060,19 @@ fun TransactionsScreen(onBack: () -> Unit) {
         TransactionDialog(
             initial = editing,
             accounts = accounts,
-            initialAccountId = editing?.accountId ?: "main",
-            expenseCategories = expenseCategoryNames(categories),
-            incomeCategories = incomeCategoryNames(categories),
+            allCategories=categories,
+            onReadChoices={repository.readManualEntryChoices()},
             onDismiss = { showDialog = false; editing = null; error = "" },
-            onSave = { title, amount, isIncome, category, dateMillis, note, store, accountId ->
-                val transaction = if (editing == null) {
-                    MoneyTransaction(
-                        id = UUID.randomUUID().toString(),
-                        title = title,
-                        amount = amount,
-                        income = isIncome,
-                        category = category,
-                        dateMillis = dateMillis,
-                        accountId = accountId,
-                        note = note,
-                        store = store
-                    )
-                } else {
-                    editing!!.copy(
-                        title = title,
-                        amount = amount,
-                        income = isIncome,
-                        category = category,
-                        dateMillis = dateMillis,
-                        accountId = accountId,
-                        note = note,
-                        store = store
-                    )
+            onWrite={input ->
+                val result=repository.saveReviewedTransaction(input)
+                if(result==ReviewedTransactionStatus.APPLIED) {
+                    // A committed write is success even if a separate refresh fails.
+                    val refreshed=runCatching { transactions=repository.getAll() }
+                    showDialog=false
+                    editing=null
+                    error=if(refreshed.isSuccess)"" else "تراکنش ثبت شد؛ تازه‌سازی فهرست ناموفق بود."
                 }
-                val ok = runCatching {
-                    repository.upsert(transaction)
-                    transactions = repository.getAll()
-                }.isSuccess
-                if (ok) {
-                    showDialog = false
-                    editing = null
-                    error = ""
-                } else {
-                    error = "ذخیره اطلاعات ناموفق بود. دوباره تلاش کنید."
-                }
-                ok
+                result
             },
             onDelete = { target ->
                 val ok = runCatching {
@@ -1152,20 +1086,6 @@ fun TransactionsScreen(onBack: () -> Unit) {
                     error = "حذف اطلاعات ناموفق بود. دوباره تلاش کنید."
                     showDialog = false
                     editing = null
-                }
-                ok
-            },
-            onDuplicate = { source ->
-                val copy = source.copy(id = UUID.randomUUID().toString())
-                val ok = runCatching {
-                    repository.upsert(copy)
-                    transactions = repository.getAll()
-                }.isSuccess
-                if (ok) {
-                    showDialog = false
-                    editing = null
-                } else {
-                    error = "تکثیر اطلاعات ناموفق بود. دوباره تلاش کنید."
                 }
                 ok
             }
@@ -1357,206 +1277,234 @@ private fun QuickTile(
 
 @Composable
 private fun TransactionDialog(
-    initial: MoneyTransaction?,
-    accounts: List<AccountEntity>,
-    initialAccountId: String,
-    expenseCategories: List<String>,
-    incomeCategories: List<String>,
-    onDismiss: () -> Unit,
-    onSave: suspend (title: String, amount: Long, income: Boolean, category: String, dateMillis: Long, note: String, store: String, accountId: String) -> Boolean,
-    onDelete: suspend (MoneyTransaction) -> Boolean,
-    onDuplicate: suspend (MoneyTransaction) -> Boolean
+    initial:MoneyTransaction?,
+    accounts:List<AccountEntity>,
+    allCategories:List<CategoryEntity>,
+    onReadChoices:suspend ()->ManualEntryChoices,
+    onDismiss:()->Unit,
+    onWrite:suspend (ReviewedTransactionWrite)->ReviewedTransactionStatus,
+    onDelete:suspend (MoneyTransaction)->Boolean
 ) {
-    var title by remember { mutableStateOf(initial?.title ?: "") }
-    var amount by remember { mutableStateOf(initial?.amount?.toString() ?: "") }
-    var isIncome by remember { mutableStateOf(initial?.income ?: false) }
-    var category by remember {
-        mutableStateOf(initial?.category ?: expenseCategories.firstOrNull() ?: "سایر")
+    var title by remember { mutableStateOf(initial?.title?:"") }
+    var amount by remember { mutableStateOf(initial?.amount?.toString()?:"") }
+    var isIncome by remember { mutableStateOf(initial?.income?:false) }
+    var choices by remember { mutableStateOf(ManualEntryChoices(accounts.toList(),allCategories.toList())) }
+    var reviewedAccount by remember { mutableStateOf(accounts.singleOrNull{it.id==initial?.accountId}) }
+    var reviewedCategory by remember {
+        mutableStateOf(allCategories.singleOrNull{it.name==initial?.category}
+            ?.takeIf{isManualCategoryAvailable(it,allCategories,initial?.income?:false)})
     }
-    var accountId by remember { mutableStateOf(initialAccountId) }
     var accountExpanded by remember { mutableStateOf(false) }
-    var dateMillis by remember {
-        mutableStateOf(
-            initial?.dateMillis?.takeIf { it != 0L } ?: System.currentTimeMillis()
-        )
-    }
-    var note by remember { mutableStateOf(initial?.note ?: "") }
-    var store by remember { mutableStateOf(initial?.store ?: "") }
+    var dateMillis by remember { mutableStateOf(initial?.dateMillis?:System.currentTimeMillis()) }
+    var note by remember { mutableStateOf(initial?.note?:"") }
+    var store by remember { mutableStateOf(initial?.store?:"") }
     var validation by remember { mutableStateOf("") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var categoryExpanded by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var sourceStale by remember { mutableStateOf(false) }
+    var choicesUnavailable by remember { mutableStateOf(false) }
+    val operationId=remember { UUID.randomUUID().toString() }
+    val scope=rememberCoroutineScope()
+    val eligibleCategories=choices.categories.filter{isManualCategoryAvailable(it,choices.categories,isIncome)}
+    val editable=!saving&&!sourceStale
+    val datePickerState=rememberDatePickerState(initialSelectedDateMillis=dateMillis)
 
-    val categories = if (isIncome) incomeCategories else expenseCategories
-    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = dateMillis)
-
-    if (showDatePicker) {
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    datePickerState.selectedDateMillis?.let { dateMillis = it }
-                    showDatePicker = false
-                }) { Text("تأیید") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) { Text("انصراف") }
-            }
-        ) {
-            DatePicker(state = datePickerState)
+    suspend fun reloadChoices() {
+        try {
+            choices=onReadChoices()
+            choicesUnavailable=false
+        } catch(e:CancellationException) {
+            throw e
+        } catch(_:Exception) {
+            // Do not offer old choices after a failed stale-reference refresh.
+            // Retain the independent reviewed choice until its own revalidation.
+            choices=ManualEntryChoices(emptyList(),emptyList())
+            choicesUnavailable=true
+            validation+=" تازه‌سازی گزینه‌ها ناموفق بود."
         }
     }
 
-    if (showDeleteConfirm && initial != null) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            shape = RoundedCornerShape(28.dp),
-            containerColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF1E1438) else MaterialTheme.colorScheme.surface,
-            title = { Text("حذف تراکنش", fontWeight = FontWeight.Bold) },
-            text = { Text("«${initial.title}» حذف شود؟ این کار قابل بازگشت نیست.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    showDeleteConfirm = false
-                    scope.launch { onDelete(initial) }
-                }) { Text("حذف", color = MaterialTheme.colorScheme.error) }
+    fun submit(input:ReviewedTransactionWrite) {
+        if(saving||sourceStale)return
+        // Set synchronously before coroutine launch, including same-frame taps.
+        saving=true
+        validation=""
+        scope.launch {
+            try {
+                val status=onWrite(input)
+                if(status!=ReviewedTransactionStatus.APPLIED) {
+                    validation=status.message
+                    when(status) {
+                        ReviewedTransactionStatus.SOURCE_STALE -> sourceStale=true
+                        ReviewedTransactionStatus.ACCOUNT_STALE -> {
+                            reviewedAccount=null
+                            accountExpanded=false
+                            reloadChoices()
+                        }
+                        ReviewedTransactionStatus.CATEGORY_STALE -> {
+                            reviewedCategory=null
+                            categoryExpanded=false
+                            reloadChoices()
+                        }
+                        else -> Unit
+                    }
+                }
+            } finally { saving=false }
+        }
+    }
+    fun save() {
+        if(saving||sourceStale)return
+        val value=normalizeDigits(amount).toLongOrNull()
+        if(title.isBlank()||value==null||value<=0L) {
+            validation="عنوان و مبلغ معتبر وارد کنید."
+            return
+        }
+        val account=reviewedAccount
+        val category=reviewedCategory
+        if(account==null) { validation="حساب را انتخاب کنید.";return }
+        if(category==null) { validation="دسته را انتخاب کنید.";return }
+        // Unedited title/note/store/date survive the edit byte-for-byte, including
+        // a historical zero date. The user can explicitly change any field.
+        val proposed=MoneyTransaction(initial?.id?:operationId,title,value,isIncome,category.name,dateMillis,account.id,note,store)
+        submit(ReviewedTransactionWrite(if(initial==null)ReviewedTransactionKind.NEW else ReviewedTransactionKind.EDIT,
+            initial,proposed,account,category))
+    }
+    fun duplicate(original:MoneyTransaction) {
+        if(saving||sourceStale)return
+        val account=reviewedAccount
+        val category=reviewedCategory
+        if(account==null) { validation="حساب را انتخاب کنید.";return }
+        if(category==null) { validation="دسته را انتخاب کنید.";return }
+        if(title!=original.title||normalizeDigits(amount).toLongOrNull()!=original.amount||
+            isIncome!=original.income||category.name!=original.category||account.id!=original.accountId||
+            dateMillis!=original.dateMillis||note!=original.note||store!=original.store) {
+            validation="تکثیر از تراکنش اصلی انجام می‌شود؛ ابتدا تغییرات را ذخیره یا لغو کنید."
+            return
+        }
+        submit(ReviewedTransactionWrite(ReviewedTransactionKind.COPY,original,original.copy(id=operationId),account,category))
+    }
+    fun setDirection(income:Boolean) {
+        if(!editable)return
+        isIncome=income
+        reviewedCategory=reviewedCategory?.takeIf{isManualCategoryAvailable(it,choices.categories,income)}
+    }
+
+    if(showDatePicker) {
+        DatePickerDialog(
+            onDismissRequest={showDatePicker=false},
+            confirmButton={
+                TextButton(onClick={
+                    if(editable)datePickerState.selectedDateMillis?.let{dateMillis=it}
+                    showDatePicker=false
+                },enabled=editable){Text("تأیید")}
             },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) { Text("انصراف") }
-            }
+            dismissButton={TextButton(onClick={showDatePicker=false}){Text("انصراف")}}
+        ){DatePicker(state=datePickerState)}
+    }
+    if(showDeleteConfirm&&initial!=null) {
+        AlertDialog(
+            onDismissRequest={if(!saving)showDeleteConfirm=false},
+            shape=RoundedCornerShape(28.dp),
+            containerColor=if(MaterialTheme.colorScheme.background.luminance()<0.5f)Color(0xFF1E1438)else MaterialTheme.colorScheme.surface,
+            title={Text("حذف تراکنش",fontWeight=FontWeight.Bold)},
+            text={Text("«${initial.title}» حذف شود؟ این کار قابل بازگشت نیست.")},
+            confirmButton={
+                TextButton(onClick={
+                    if(saving||sourceStale)return@TextButton
+                    showDeleteConfirm=false
+                    saving=true
+                    scope.launch { try{onDelete(initial)}finally{saving=false} }
+                },enabled=editable){Text("حذف",color=MaterialTheme.colorScheme.error)}
+            },
+            dismissButton={TextButton(onClick={showDeleteConfirm=false},enabled=!saving){Text("انصراف")}}
         )
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(28.dp),
-        containerColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF1E1438) else MaterialTheme.colorScheme.surface,
-        title = { Text(if (initial == null) "تراکنش جدید" else "ویرایش تراکنش", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("عنوان") },
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = amount,
-                    onValueChange = { newAmount ->
-                        amount = newAmount.filter { char ->
-                            char.isDigit() || char in "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩"
-                        }
-                    },
-                    label = { Text("مبلغ به تومان") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = { Text("یادداشت (اختیاری)") },
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = store,
-                    onValueChange = { store = it },
-                    label = { Text("فروشگاه/مبدأ (اختیاری)") },
-                    singleLine = true
-                )
-                Row {
-                    RadioButton(selected = !isIncome, onClick = {
-                        isIncome = false
-                        if (category !in expenseCategories) {
-                            category = expenseCategories.firstOrNull() ?: "سایر"
-                        }
-                    })
-                    Text("هزینه")
-                    Spacer(Modifier.width(16.dp))
-                    RadioButton(selected = isIncome, onClick = {
-                        isIncome = true
-                        if (category !in incomeCategories) {
-                            category = incomeCategories.firstOrNull() ?: "سایر"
-                        }
-                    })
-                    Text("درآمد")
+        onDismissRequest={if(!saving)onDismiss()},
+        shape=RoundedCornerShape(28.dp),
+        containerColor=if(MaterialTheme.colorScheme.background.luminance()<0.5f)Color(0xFF1E1438)else MaterialTheme.colorScheme.surface,
+        title={Text(if(initial==null)"تراکنش جدید" else "ویرایش تراکنش",fontWeight=FontWeight.Bold)},
+        text={
+            Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                if(validation.isNotEmpty())Text(validation,color=MaterialTheme.colorScheme.error)
+                if(saving)Text("در حال ذخیره…")
+                if(choicesUnavailable) {
+                    TextButton(onClick={
+                        if(saving)return@TextButton
+                        saving=true
+                        scope.launch {try{reloadChoices()}finally{saving=false}}
+                    },enabled=editable){Text("تازه‌سازی گزینه‌ها")}
                 }
-                Box {
-                    OutlinedButton(
-                        onClick = { categoryExpanded = true },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(category)
+                // The old fixed Column clipped account/copy controls on 320dp
+                // devices. Scroll only this actual dialog content.
+                Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value=title,onValueChange={title=it},label={Text("عنوان")},singleLine=true,
+                        enabled=!saving,readOnly=sourceStale
+                    )
+                    OutlinedTextField(
+                        value=amount,
+                        onValueChange={newAmount->
+                            amount=newAmount.filter{char->char.isDigit()||char in "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩"}
+                        },
+                        label={Text("مبلغ به تومان")},
+                        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),
+                        singleLine=true,enabled=!saving,readOnly=sourceStale
+                    )
+                    OutlinedTextField(value=note,onValueChange={note=it},label={Text("یادداشت (اختیاری)")},
+                        singleLine=true,enabled=!saving,readOnly=sourceStale)
+                    OutlinedTextField(value=store,onValueChange={store=it},label={Text("فروشگاه/مبدأ (اختیاری)")},
+                        singleLine=true,enabled=!saving,readOnly=sourceStale)
+                    Row {
+                        RadioButton(selected=!isIncome,onClick={setDirection(false)},enabled=editable)
+                        Text("هزینه")
+                        Spacer(Modifier.width(16.dp))
+                        RadioButton(selected=isIncome,onClick={setDirection(true)},enabled=editable)
+                        Text("درآمد")
                     }
-                    DropdownMenu(
-                        expanded = categoryExpanded,
-                        onDismissRequest = { categoryExpanded = false }
-                    ) {
-                        categories.forEach { item ->
-                            DropdownMenuItem(
-                                text = { Text(item) },
-                                onClick = { category = item; categoryExpanded = false }
-                            )
-                        }
-                    }
-                }
-                Box {
-                    OutlinedButton(
-                        onClick = { accountExpanded = true },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(accounts.firstOrNull { it.id == accountId }?.name ?: "اصلی")
-                    }
-                    DropdownMenu(
-                        expanded = accountExpanded,
-                        onDismissRequest = { accountExpanded = false }
-                    ) {
-                        accounts.forEach { item ->
-                            DropdownMenuItem(
-                                text = { Text(item.name) },
-                                onClick = { accountId = item.id; accountExpanded = false }
-                            )
-                        }
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("تاریخ: ${JalaliDate.formatJalali(dateMillis)}")
-                    TextButton(onClick = { showDatePicker = true }) { Text("تغییر تاریخ") }
-                }
-                if (initial != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { showDeleteConfirm = true }) {
-                            Text("حذف این تراکنش", color = MaterialTheme.colorScheme.error)
-                        }
-                        TextButton(onClick = {
-                            scope.launch {
-                                if (!onDuplicate(initial)) {
-                                    validation = "تکثیر ناموفق بود. دوباره تلاش کنید."
-                                }
+                    Box {
+                        OutlinedButton(onClick={categoryExpanded=true},modifier=Modifier.fillMaxWidth(),
+                            enabled=editable&&!choicesUnavailable){Text(reviewedCategory?.name?:"انتخاب دسته")}
+                        DropdownMenu(expanded=categoryExpanded,onDismissRequest={categoryExpanded=false}) {
+                            eligibleCategories.forEach{item->
+                                DropdownMenuItem(text={Text(item.name)},onClick={
+                                    if(editable&&!choicesUnavailable){reviewedCategory=item;validation=""}
+                                    categoryExpanded=false
+                                },enabled=editable&&!choicesUnavailable)
                             }
-                        }) { Text("تکثیر این تراکنش") }
+                        }
                     }
-                }
-                if (validation.isNotEmpty()) {
-                    Text(validation, color = MaterialTheme.colorScheme.error)
+                    Box {
+                        OutlinedButton(onClick={accountExpanded=true},modifier=Modifier.fillMaxWidth(),
+                            enabled=editable&&!choicesUnavailable){Text(reviewedAccount?.name?:"انتخاب حساب")}
+                        DropdownMenu(expanded=accountExpanded,onDismissRequest={accountExpanded=false}) {
+                            choices.accounts.forEach{item->
+                                DropdownMenuItem(text={Text(item.name)},onClick={
+                                    if(editable&&!choicesUnavailable){reviewedAccount=item;validation=""}
+                                    accountExpanded=false
+                                },enabled=editable&&!choicesUnavailable)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Text("تاریخ: ${JalaliDate.formatJalali(dateMillis)}")
+                        TextButton(onClick={showDatePicker=true},enabled=editable){Text("تغییر تاریخ")}
+                    }
+                    if(initial!=null) {
+                        Column {
+                            TextButton(onClick={showDeleteConfirm=true},enabled=editable){
+                                Text("حذف این تراکنش",color=MaterialTheme.colorScheme.error)
+                            }
+                            TextButton(onClick={duplicate(initial)},enabled=editable){Text("تکثیر این تراکنش")}
+                        }
+                    }
                 }
             }
         },
-        confirmButton = {
-            Button(onClick = {
-                val value = normalizeDigits(amount).toLongOrNull()
-                if (title.isBlank() || value == null || value <= 0L) {
-                    validation = "عنوان و مبلغ معتبر وارد کنید."
-                } else {
-                    scope.launch {
-                        if (!onSave(title.trim(), value, isIncome, category, dateMillis, note.trim(), store.trim(), accountId)) {
-                            validation = "ذخیره اطلاعات ناموفق بود. دوباره تلاش کنید."
-                        }
-                    }
-                }
-            }) { Text("ذخیره") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("انصراف") }
-        }
+        confirmButton={Button(onClick={save()},enabled=editable){Text("ذخیره")}},
+        dismissButton={TextButton(onClick=onDismiss,enabled=!saving){Text("انصراف")}}
     )
 }

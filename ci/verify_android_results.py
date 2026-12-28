@@ -15,6 +15,9 @@ EXPECTED = {
         "actualHomeStaleEditKeepsAuthoritativeRowAndNoOrphan",
         "actualHistoryDuplicateRejectsIndependentlyDeletedSource",
         "actualNormalHomeEditAndHistoryCopyPreserveExactLedger",
+        "actualHomeChangedAccountAndCategoryRequireExplicitReselection",
+        "actualHistoricalOrphanChoicesNeverBootstrapInHomeOrHistory",
+        "physicalReviewedTransactionEditCopyRejectStaleConflictRollbackAndConcurrentWrites",
     ),
     "RecurringMaterializationSafetyAndroidTest": (
         "actualLateMarkerFailureRollsBackThenFreshHomeDoesNotDuplicate",

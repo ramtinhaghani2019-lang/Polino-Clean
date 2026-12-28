@@ -3,6 +3,7 @@ package com.polino.app.data
 import android.content.Context
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.room.Room
@@ -16,7 +17,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.StaleObjectException
 import com.polino.app.BuildConfig
 import com.polino.app.MainActivity
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -31,6 +32,7 @@ class TransactionEditCopySafetyAndroidTest {
     @get:Rule val composeRule=createEmptyComposeRule()
     private val sourceAccount=AccountEntity("fixture-edit-account","Fixture Source Account")
     private val reserve=AccountEntity("fixture-edit-reserve","Fixture Reserve Account")
+    private val fresh=AccountEntity("fixture-edit-fresh","Fixture Fresh Account")
     private val category=CategoryEntity("Fixture edit expense",false)
     private val stamp=System.currentTimeMillis()
     private val source=TransactionEntity("fixture-edit-source","Fixture editable source",1234567L,false,category.name,stamp,sourceAccount.id,"original note","original store")
@@ -50,12 +52,13 @@ class TransactionEditCopySafetyAndroidTest {
     }
     private suspend fun seed(db:PolinoDatabase) {
         db.withTransaction {
-            db.accountDao().upsert(sourceAccount);db.accountDao().upsert(reserve)
+            db.accountDao().upsert(sourceAccount);db.accountDao().upsert(reserve);db.accountDao().upsert(fresh)
             db.categoryDao().upsert(category)
             listOf(source,other,sentinel).forEach{db.transactionDao().insertPayment(it)}
         }
         val config=ctx().resources.configuration
         marker("actual fixture viewport ${device().displayWidth}x${device().displayHeight} px; dp ${config.screenWidthDp}x${config.screenHeightDp}; dpi ${config.densityDpi}")
+        assertTrue("Actual normal narrow viewport required",config.screenWidthDp<=360)
     }
     private fun assertValid(data:CompleteBackupV4) {
         val validation=validateStandaloneV4(data)
@@ -159,11 +162,20 @@ class TransactionEditCopySafetyAndroidTest {
         requireText("ویرایش تراکنش")
         marker("actual exact displayed title verified after IME absence")
     }
+    private fun requireRawTitle(value:String) {
+        val matcher=hasText("عنوان") and SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)
+        val node=locate(matcher,"عنوان exact retained")
+        assertEquals(value,node.fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text)
+    }
+    private fun chooseAccount(label:String) {tap("انتخاب حساب");tap(label);locate(hasText(label) and hasClickAction(),label)}
+    private fun chooseCategory(label:String) {tap("انتخاب دسته");tap(label);locate(hasText(label) and hasClickAction(),label)}
     private fun awaitTerminal(action:String) {
         try {
             composeRule.waitUntil(20_000){
                 composeRule.onAllNodes(hasText("ویرایش تراکنش")).fetchSemanticsNodes().isEmpty() ||
-                    composeRule.onAllNodes(hasText("ذخیره اطلاعات ناموفق بود. دوباره تلاش کنید.") or hasText("تکثیر ناموفق بود. دوباره تلاش کنید.")).fetchSemanticsNodes().isNotEmpty()
+                    ReviewedTransactionStatus.entries.filter{it!=ReviewedTransactionStatus.APPLIED}.any{status->
+                        composeRule.onAllNodes(hasText(status.message)).fetchSemanticsNodes().isNotEmpty()
+                    }
             }
             marker("actual $action reached terminal dialog state; dismissed=${composeRule.onAllNodes(hasText("ویرایش تراکنش")).fetchSemanticsNodes().isEmpty()}")
         }catch(e:Throwable){throw AssertionError(diagnostics(action),e)}
@@ -195,12 +207,16 @@ class TransactionEditCopySafetyAndroidTest {
                 assertValid(before);assertEquals(newer,row(before,source.id))
                 tap("ذخیره");awaitTerminal("stale edit")
                 val after=repository.captureManualBackupV4(budgets)
+                requireText(ReviewedTransactionStatus.SOURCE_STALE.message)
+                requireRawTitle("Fixture reviewed stale title")
+                locate(hasText("ذخیره"),"stale source Save").assertIsNotEnabled()
                 val actual=row(after,source.id)
                 marker("actual Home stale same-ID edit: authoritative amount=${newer.amount}, observed amount=${actual?.amount}, newer raw note/store kept=${actual?.note==newer.note&&actual?.store==newer.store}; physical exact=${after==before}")
                 if(after!=before)failures.add("Actual stale edit overwrote the newer row or other raw V4 records")
             }
             ActivityScenario.launch(MainActivity::class.java).use {
                 openHome(other)
+                setTitle("Fixture reviewed reserve title")
                 tap(sourceAccount.name)
                 tap(reserve.name)
                 locate(hasText(reserve.name) and hasClickAction(),reserve.name)
@@ -214,6 +230,17 @@ class TransactionEditCopySafetyAndroidTest {
                 val actual=row(after,other.id);val v4=validateStandaloneV4(after)
                 marker("actual Home selected then independently reviewed-deleted account: stored account=${actual?.accountId}; accountExists=${after.legacy.primary.accounts.any{it.id==reserve.id}}; V4 valid=${v4.valid}; issues=${v4.legacyIssues.map{it.table+":"+it.field}}; exact=${after==before}")
                 if(after!=before||!v4.valid)failures.add("Actual edit accepted stale deleted account or changed raw V4")
+                requireText(ReviewedTransactionStatus.ACCOUNT_STALE.message)
+                requireRawTitle("Fixture reviewed reserve title")
+                locate(hasText("انتخاب حساب") and hasClickAction(),"cleared stale account")
+                tap("ذخیره")
+                requireText("حساب را انتخاب کنید.")
+                assertEquals(before,repository.captureManualBackupV4(budgets))
+                chooseAccount(fresh.name)
+                tap("ذخیره");awaitTerminal("explicit fresh account after stale selection")
+                checkOnlyRow(before,repository.captureManualBackupV4(budgets),
+                    other.copy(title="Fixture reviewed reserve title",accountId=fresh.id))
+                marker("actual stale account retry requires fresh explicit selection; preserved raw title and exact one reviewed edit")
             }
             assertTrue(failures.joinToString("\n"),failures.isEmpty())
         }finally{db.clearAllTables();db.close()}
@@ -230,6 +257,9 @@ class TransactionEditCopySafetyAndroidTest {
                 assertValid(before);assertNull(row(before,source.id))
                 tap("تکثیر این تراکنش");awaitTerminal("stale source duplicate")
                 val after=repository.captureManualBackupV4(budgets)
+                requireText(ReviewedTransactionStatus.SOURCE_STALE.message)
+                requireRawTitle(source.title)
+                locate(hasText("تکثیر این تراکنش"),"stale source copy").assertIsNotEnabled()
                 val added=rowsAdded(before,after)
                 marker("actual History stale deleted source duplicate: new rows=${added.size}; sourceStillAbsent=${row(after,source.id)==null}; copiedOldFields=${added.any{it.copy(id=source.id)==source}}; exact=${after==before}")
                 assertEquals("Copy of independently deleted source must not write any row",before,after)
@@ -254,6 +284,14 @@ class TransactionEditCopySafetyAndroidTest {
             ActivityScenario.launch(MainActivity::class.java).use {
                 openHistory(edited)
                 val before=repository.captureManualBackupV4(budgets);assertValid(before)
+                setTitle("Fixture unsaved copy draft")
+                tap("تکثیر این تراکنش")
+                requireText("تکثیر از تراکنش اصلی انجام می‌شود؛ ابتدا تغییرات را ذخیره یا لغو کنید.")
+                requireRawTitle("Fixture unsaved copy draft")
+                assertEquals(before,repository.captureManualBackupV4(budgets))
+                marker("actual copy with unsaved raw draft blocked, raw title preserved")
+                tap("انصراف")
+                tap(edited.title);requireText("ویرایش تراکنش")
                 tap("تکثیر این تراکنش");awaitTerminal("normal History copy")
                 val after=repository.captureManualBackupV4(budgets)
                 val added=rowsAdded(before,after)
@@ -265,7 +303,230 @@ class TransactionEditCopySafetyAndroidTest {
                     transactions=p.transactions.filterNot{it.id==added.single().id}))))
                 assertValid(after)
                 marker("normal actual History copy exactly one fresh id, old source/unrelated raw V4 unchanged")
+                tap(other.title);requireText("ویرایش تراکنش")
+                val beforeRapid=repository.captureManualBackupV4(budgets)
+                val control=locate(hasText("تکثیر این تراکنش") and hasClickAction(),"actual rapid copy").assertIsEnabled()
+                val click=control.fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+                composeRule.runOnIdle { assertTrue(click());assertTrue(click()) }
+                awaitTerminal("rapid two actual copy events")
+                val rapid=repository.captureManualBackupV4(budgets)
+                val newRapid=rowsAdded(beforeRapid,rapid)
+                assertEquals(1,newRapid.size);assertEquals(other,newRapid.single().copy(id=other.id))
+                val rapidPrimary=rapid.legacy.primary
+                assertEquals(beforeRapid,rapid.copy(legacy=rapid.legacy.copy(primary=rapidPrimary.copy(
+                    transactions=rapidPrimary.transactions.filterNot{it.id==newRapid.single().id}))))
+                assertValid(rapid)
+                marker("rapid two actual copy events produce exactly one fresh row; prior ledger unchanged")
             }
         }finally{db.clearAllTables();db.close()}
     }
+    @Test fun actualHomeChangedAccountAndCategoryRequireExplicitReselection()=runBlocking {
+        val context=ctx();val db=openDb(context);val repository=TransactionRepository(context);val budgets=BudgetRepository(context)
+        requireFresh(db,budgets)
+        try {
+            seed(db)
+            val renamed=sourceAccount.copy(name="Fixture Renamed Account")
+            ActivityScenario.launch(MainActivity::class.java).use {
+                openHome(source)
+                setTitle("Fixture reviewed after account rename")
+                db.accountDao().upsert(renamed)
+                val before=repository.captureManualBackupV4(budgets);assertValid(before)
+                tap("ذخیره");awaitTerminal("same-ID stale account")
+                requireText(ReviewedTransactionStatus.ACCOUNT_STALE.message)
+                requireRawTitle("Fixture reviewed after account rename")
+                locate(hasText("انتخاب حساب") and hasClickAction(),"cleared renamed account")
+                assertEquals(before,repository.captureManualBackupV4(budgets))
+                tap("ذخیره");requireText("حساب را انتخاب کنید.")
+                assertEquals(before,repository.captureManualBackupV4(budgets))
+                chooseAccount(renamed.name)
+                tap("ذخیره");awaitTerminal("explicit renamed account review")
+                checkOnlyRow(before,repository.captureManualBackupV4(budgets),source.copy(title="Fixture reviewed after account rename"))
+                marker("actual same-ID account rename requires fresh choice; exact raw and old ledger preserved until review")
+            }
+            ActivityScenario.launch(MainActivity::class.java).use {
+                openHome(other)
+                setTitle("Fixture reviewed after category parent")
+                val parent=CategoryEntity("Fixture edit parent expense",false)
+                db.categoryDao().upsert(parent)
+                db.categoryDao().upsert(category.copy(parentId=parent.name))
+                val before=repository.captureManualBackupV4(budgets);assertValid(before)
+                tap("ذخیره");awaitTerminal("same-key stale category")
+                requireText(ReviewedTransactionStatus.CATEGORY_STALE.message)
+                requireRawTitle("Fixture reviewed after category parent")
+                locate(hasText("انتخاب دسته") and hasClickAction(),"cleared reparented category")
+                assertEquals(before,repository.captureManualBackupV4(budgets))
+                tap("ذخیره");requireText("دسته را انتخاب کنید.")
+                assertEquals(before,repository.captureManualBackupV4(budgets))
+                chooseCategory(category.name)
+                tap("ذخیره");awaitTerminal("explicit reparented category review")
+                checkOnlyRow(before,repository.captureManualBackupV4(budgets),other.copy(title="Fixture reviewed after category parent"))
+                marker("actual same-key category parent change requires fresh choice; independent reviewed account and raw fields preserved")
+            }
+        }finally{db.clearAllTables();db.close()}
+    }
+
+    @Test fun actualHistoricalOrphanChoicesNeverBootstrapInHomeOrHistory()=runBlocking {
+        val context=ctx();val db=openDb(context);val repository=TransactionRepository(context);val budgets=BudgetRepository(context)
+        requireFresh(db,budgets)
+        try {
+            // Warm actual empty Home: normal default bootstrap remains available.
+            ActivityScenario.launch(MainActivity::class.java).use {
+                denyFixturePermissions();locate(hasContentDescription("لوگوی پولینو"),"لوگوی پولینو")
+                composeRule.waitUntil(20_000){runBlocking{db.accountDao().getAll().any{it.id=="main"}&&
+                    db.categoryDao().getAll().any{it.name==FALLBACK_CATEGORY}}}
+                marker("actual genuine fresh empty ledger defaults established")
+            }
+            db.accountDao().getAll().forEach{db.accountDao().deleteById(it.id)}
+            db.categoryDao().getAll().forEach{db.categoryDao().deleteByName(it.name)}
+            val historical=source.copy(id="fixture-historical-orphan",title="Fixture historical orphan",accountId="main",category=FALLBACK_CATEGORY)
+            db.transactionDao().insertPayment(historical)
+            val before=repository.captureManualBackupV4(budgets)
+            assertFalse(validateStandaloneV4(before).valid)
+            ActivityScenario.launch(MainActivity::class.java).use {
+                openHome(historical)
+                locate(hasText("انتخاب حساب") and hasClickAction(),"no implicit main")
+                locate(hasText("انتخاب دسته") and hasClickAction(),"no implicit fallback")
+                tap("ذخیره");requireText("حساب را انتخاب کنید.")
+                assertTrue(db.accountDao().getAll().isEmpty());assertTrue(db.categoryDao().getAll().isEmpty())
+                assertEquals(before,repository.captureManualBackupV4(budgets))
+                marker("actual Home historical orphan shows explicit missing choices; no default seeds or row mutation")
+            }
+            ActivityScenario.launch(MainActivity::class.java).use {
+                openHistory(historical)
+                locate(hasText("انتخاب حساب") and hasClickAction(),"no History implicit main")
+                locate(hasText("انتخاب دسته") and hasClickAction(),"no History implicit fallback")
+                tap("تکثیر این تراکنش");requireText("حساب را انتخاب کنید.")
+                assertTrue(db.accountDao().getAll().isEmpty());assertTrue(db.categoryDao().getAll().isEmpty())
+                assertEquals(before,repository.captureManualBackupV4(budgets))
+                marker("actual History historical orphan remains exact; missing-account copy rejected with no seeds")
+            }
+        }finally{db.clearAllTables();db.close()}
+    }
+
+    @Test fun physicalReviewedTransactionEditCopyRejectStaleConflictRollbackAndConcurrentWrites()=runBlocking {
+        val context=ctx();val db=openDb(context);val repository=TransactionRepository(context);val budgets=BudgetRepository(context)
+        requireFresh(db,budgets)
+        val triggerEdit="fixture_reviewed_transaction_edit_abort"
+        val triggerCopy="fixture_reviewed_transaction_copy_abort"
+        try {
+            seed(db)
+            val expected=source.toDomain()
+            val edit=ReviewedTransactionWrite(ReviewedTransactionKind.EDIT,expected,expected.copy(title="Fixture physical edit"),sourceAccount,category)
+            val copy=ReviewedTransactionWrite(ReviewedTransactionKind.COPY,expected,expected.copy(id="fixture-reviewed-copy"),sourceAccount,category)
+            val baseline=repository.captureManualBackupV4(budgets);assertValid(baseline)
+            // Exact source is compared, not merely its ID.
+            db.transactionDao().upsert(source.copy(amount=9001L,note="newer",store="newer store"))
+            val updated=repository.captureManualBackupV4(budgets)
+            assertEquals(ReviewedTransactionStatus.SOURCE_STALE,repository.saveReviewedTransaction(edit))
+            assertEquals(ReviewedTransactionStatus.SOURCE_STALE,repository.saveReviewedTransaction(copy))
+            assertEquals(updated,repository.captureManualBackupV4(budgets))
+            db.transactionDao().upsert(source)
+            db.transactionDao().deleteById(source.id)
+            val deleted=repository.captureManualBackupV4(budgets)
+            assertEquals(ReviewedTransactionStatus.SOURCE_STALE,repository.saveReviewedTransaction(edit))
+            assertEquals(ReviewedTransactionStatus.SOURCE_STALE,repository.saveReviewedTransaction(copy))
+            assertEquals(deleted,repository.captureManualBackupV4(budgets))
+            db.transactionDao().insertPayment(source)
+            assertEquals(baseline,repository.captureManualBackupV4(budgets))
+            marker("physical changed/deleted sources reject edit/copy with no resurrection or overwrite")
+
+            db.accountDao().upsert(sourceAccount.copy(name="Fixture renamed physical account"))
+            val renamedAccount=repository.captureManualBackupV4(budgets)
+            assertEquals(ReviewedTransactionStatus.ACCOUNT_STALE,repository.saveReviewedTransaction(edit))
+            assertEquals(ReviewedTransactionStatus.ACCOUNT_STALE,repository.saveReviewedTransaction(copy))
+            assertEquals(renamedAccount,repository.captureManualBackupV4(budgets))
+            db.accountDao().upsert(sourceAccount)
+            val toReserve=edit.copy(proposed=edit.proposed.copy(accountId=reserve.id),account=reserve)
+            assertEquals(AccountDeletionStatus.DELETED,repository.deleteReviewedAccount(repository.reviewAccountDeletion(reserve)).status)
+            val noReserve=repository.captureManualBackupV4(budgets)
+            assertEquals(ReviewedTransactionStatus.ACCOUNT_STALE,repository.saveReviewedTransaction(toReserve))
+            assertEquals(noReserve,repository.captureManualBackupV4(budgets))
+            db.accountDao().upsert(reserve)
+
+            val parent=CategoryEntity("Fixture physical parent",false)
+            db.categoryDao().upsert(parent);db.categoryDao().upsert(category.copy(parentId=parent.name))
+            val reparented=repository.captureManualBackupV4(budgets)
+            assertEquals(ReviewedTransactionStatus.CATEGORY_STALE,repository.saveReviewedTransaction(edit))
+            assertEquals(ReviewedTransactionStatus.CATEGORY_STALE,repository.saveReviewedTransaction(copy))
+            assertEquals(reparented,repository.captureManualBackupV4(budgets))
+            db.categoryDao().upsert(category);db.categoryDao().deleteByName(parent.name)
+            val unused=CategoryEntity("Fixture unused category",false)
+            db.categoryDao().upsert(unused)
+            val toUnused=edit.copy(proposed=edit.proposed.copy(category=unused.name),category=unused)
+            db.categoryDao().deleteByName(unused.name)
+            val noCategory=repository.captureManualBackupV4(budgets)
+            assertEquals(ReviewedTransactionStatus.CATEGORY_STALE,repository.saveReviewedTransaction(toUnused))
+            assertEquals(noCategory,repository.captureManualBackupV4(budgets))
+            assertEquals(baseline,repository.captureManualBackupV4(budgets))
+            marker("physical renamed/deleted account and reparented/deleted category reject independently; exact raw V4")
+
+            // No possible pre-existing ID is a successful copy, even identical.
+            db.transactionDao().insertPayment(copy.proposed.toEntity())
+            val identicalCollision=repository.captureManualBackupV4(budgets)
+            assertEquals(ReviewedTransactionStatus.ID_CONFLICT,repository.saveReviewedTransaction(copy))
+            assertEquals(identicalCollision,repository.captureManualBackupV4(budgets))
+            db.transactionDao().deleteById(copy.proposed.id)
+            val wrongCollision=copy.copy(proposed=expected.copy(id=sentinel.id))
+            assertEquals(ReviewedTransactionStatus.ID_CONFLICT,repository.saveReviewedTransaction(wrongCollision))
+            assertEquals(baseline,repository.captureManualBackupV4(budgets))
+
+            db.openHelper.writableDatabase.execSQL("CREATE TRIGGER $triggerEdit BEFORE UPDATE ON transactions WHEN NEW.id='${source.id}' AND NEW.title='Fixture physical edit' BEGIN SELECT RAISE(ABORT,'synthetic reviewed edit update'); END")
+            assertEquals(ReviewedTransactionStatus.FAILED,repository.saveReviewedTransaction(edit))
+            assertEquals(baseline,repository.captureManualBackupV4(budgets))
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER $triggerEdit")
+            db.openHelper.writableDatabase.execSQL("CREATE TRIGGER $triggerCopy BEFORE INSERT ON transactions WHEN NEW.id='${copy.proposed.id}' BEGIN SELECT RAISE(ABORT,'synthetic reviewed copy insert'); END")
+            assertEquals(ReviewedTransactionStatus.FAILED,repository.saveReviewedTransaction(copy))
+            assertEquals(baseline,repository.captureManualBackupV4(budgets))
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER $triggerCopy")
+            marker("physical identical/different ID conflicts and late edit/copy triggers preserve exact raw V4")
+
+            val independent=TransactionRepository(context)
+            val start=CompletableDeferred<Unit>()
+            val copyResults=coroutineScope {
+                val one=async(Dispatchers.IO){start.await();repository.saveReviewedTransaction(copy)}
+                val two=async(Dispatchers.IO){start.await();independent.saveReviewedTransaction(copy)}
+                start.complete(Unit);listOf(one.await(),two.await())
+            }
+            assertEquals(setOf(ReviewedTransactionStatus.APPLIED,ReviewedTransactionStatus.ID_CONFLICT),copyResults.toSet())
+            val copied=repository.captureManualBackupV4(budgets)
+            assertEquals(listOf(copy.proposed.toEntity()),rowsAdded(baseline,copied))
+            assertEquals(baseline,copied.copy(legacy=copied.legacy.copy(primary=copied.legacy.primary.copy(
+                transactions=copied.legacy.primary.transactions.filterNot{it.id==copy.proposed.id}))))
+            assertValid(copied)
+            val edit2=edit.copy(proposed=edit.proposed.copy(title="Fixture independent edit"))
+            val startEdit=CompletableDeferred<Unit>()
+            val editResults=coroutineScope {
+                val one=async(Dispatchers.IO){startEdit.await();repository.saveReviewedTransaction(edit)}
+                val two=async(Dispatchers.IO){startEdit.await();independent.saveReviewedTransaction(edit2)}
+                startEdit.complete(Unit);listOf(one.await(),two.await())
+            }
+            assertEquals(setOf(ReviewedTransactionStatus.APPLIED,ReviewedTransactionStatus.SOURCE_STALE),editResults.toSet())
+            val afterRace=repository.captureManualBackupV4(budgets)
+            val winner=row(afterRace,source.id)
+            assertTrue(winner==edit.proposed.toEntity()||winner==edit2.proposed.toEntity())
+            checkOnlyRow(copied,afterRace,winner!!)
+            marker("physical independent concurrent copy one APPLIED one ID_CONFLICT; edit one APPLIED one SOURCE_STALE; exact ledger")
+
+            // Preserve all unusual historical raw fields on a current reviewed copy.
+            val unusual=other.copy(id="fixture-unusual-raw",title="  Fixture raw title  ",note=" raw note ",store=" raw store ",dateMillis=0L)
+            db.transactionDao().insertPayment(unusual)
+            val beforeRaw=repository.captureManualBackupV4(budgets)
+            val rawEdit=ReviewedTransactionWrite(ReviewedTransactionKind.EDIT,unusual.toDomain(),unusual.copy(title="Fixture explicit new title").toDomain(),sourceAccount,category)
+            assertEquals(ReviewedTransactionStatus.APPLIED,repository.saveReviewedTransaction(rawEdit))
+            val afterRaw=repository.captureManualBackupV4(budgets)
+            checkOnlyRow(beforeRaw,afterRaw,rawEdit.proposed.toEntity())
+            val rawCopy=ReviewedTransactionWrite(ReviewedTransactionKind.COPY,rawEdit.proposed,rawEdit.proposed.copy(id="fixture-unusual-copy"),sourceAccount,category)
+            assertEquals(ReviewedTransactionStatus.APPLIED,repository.saveReviewedTransaction(rawCopy))
+            val final=repository.captureManualBackupV4(budgets)
+            assertEquals(listOf(rawCopy.proposed.toEntity()),rowsAdded(afterRaw,final))
+            assertEquals(afterRaw,final.copy(legacy=final.legacy.copy(primary=final.legacy.primary.copy(
+                transactions=final.legacy.primary.transactions.filterNot{it.id==rawCopy.proposed.id}))))
+            marker("physical explicit edit/copy preserve zero historical date and untouched raw whitespace")
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS $triggerEdit")
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS $triggerCopy")
+            db.clearAllTables();db.close()
+        }
+    }
+
 }

@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 
 @Dao
 internal interface TransactionDao {
@@ -20,6 +21,10 @@ internal interface TransactionDao {
     // A payment may never overwrite a ledger row; any conflict rolls back the transaction.
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertPayment(item: TransactionEntity)
+
+    /** Reviewed edit only: count the actual row; never resurrect a missing ID. */
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateReviewedTransaction(item:TransactionEntity):Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(items: List<TransactionEntity>)
