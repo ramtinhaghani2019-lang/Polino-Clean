@@ -2,7 +2,7 @@ package com.polino.app.data
 
 import android.content.Context
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -54,6 +54,7 @@ class BackupSafV4UiTest {
         repository.addDebt(DebtEntity("fixture-debt", "fixture-person", 50L, true))
         budgets.setBudget("1405-08", "سایر", 600L)
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        fun marker(stage: String) { android.util.Log.i("PolinoSafV4Fixture",stage) }
 
         fun requireText(label: String, substring: Boolean = false) {
             try {
@@ -125,6 +126,7 @@ class BackupSafV4UiTest {
             return false
         }
         fun selectFixture(name: String) {
+            marker("actual SAF opening $name")
             tap("انتخاب فایل پشتیبان از حافظه (Import)")
             val prefix = name.substringBefore(".json")
             fun row(): UiObject2? = device.findObject(By.text(name))
@@ -138,12 +140,12 @@ class BackupSafV4UiTest {
                     }
                 }
             repeat(2) {
-                if (clickFresh(::row, 2000)) return
+                if (clickFresh(::row, 2000)) { marker("actual SAF selected $name"); return }
                 if (!clickFresh(::rootMenu, 8000)) fail("Actual picker root drawer not opened\n" + pickerDiagnostics())
                 if (!clickFresh({ device.findObject(By.text("Polino Test Fixtures")) }, 12000))
                     fail("Test APK document provider root missing\n" + pickerDiagnostics())
                 // Wait for root navigation + provider child query, not fixed sleeps.
-                if (clickFresh(::row, 12000)) return
+                if (clickFresh(::row, 12000)) { marker("actual SAF selected $name"); return }
             }
             fail("Synthetic document not visible in actual picker: $name\n" + pickerDiagnostics())
         }
@@ -162,22 +164,28 @@ class BackupSafV4UiTest {
             tap("پشتیبان‌گیری و دارایی")
             requireText("پشتیبان‌گیری و بازیابی")
             val before = repository.captureManualBackupV4(budgets)
+            marker("actual backup UI loaded, physical baseline captured")
             selectFixture("p132b-bad.json")
             requireText("ساختار فایل یا پایان آن معتبر نیست", substring = true)
             assertEquals(before, repository.captureManualBackupV4(budgets))
+            marker("malformed fixture rejected and physical baseline unchanged")
             selectFixture("p132b-good.json")
             requireText("بررسی داده‌های اصلی نسخهٔ ۴")
             assertEquals(before, repository.captureManualBackupV4(budgets))
+            marker("actual primary review shown; physical baseline still unchanged")
             tap("تأیید ورود داده‌های اصلی")
             requireText("بودجه‌ها هنوز وارد نشده‌اند", substring = true)
             val added = (inspectBackupDocument(SAF_FIXTURE_JSON) as BackupDocument.V4).data.provenance
             val after = before.copy(provenance = added)
             assertEquals(after, repository.captureManualBackupV4(budgets))
+            marker("primary confirmed: physical provenance only; separate budget pending")
             tap("بررسی جداگانه بودجه‌ها")
             requireText("بررسی مستقل بودجه‌های نسخهٔ ۴")
+            marker("actual separate budget review shown")
             tap("تأیید ورود بودجه‌ها")
             requireText("ورود دو بخش نسخهٔ ۴ پایان یافت", substring = true)
             assertEquals(after, repository.captureManualBackupV4(budgets))
+            marker("both actual confirmations completed; exact physical final snapshot verified")
         }
     }
 }
