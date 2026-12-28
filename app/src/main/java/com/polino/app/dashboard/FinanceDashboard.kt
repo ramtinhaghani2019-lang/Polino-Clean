@@ -119,6 +119,7 @@ import com.polino.app.data.ManualEntryChoices
 import com.polino.app.data.ReviewedTransactionKind
 import com.polino.app.data.ReviewedTransactionStatus
 import com.polino.app.data.ReviewedTransactionWrite
+import com.polino.app.data.parseManualEntryAmount
 import com.polino.app.data.isManualCategoryAvailable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
@@ -1356,7 +1357,7 @@ private fun TransactionDialog(
     }
     fun save() {
         if(saving||sourceStale)return
-        val value=normalizeDigits(amount).toLongOrNull()
+        val value=parseManualEntryAmount(amount)
         if(title.isBlank()||value==null||value<=0L) {
             validation="عنوان و مبلغ معتبر وارد کنید."
             return
@@ -1377,7 +1378,7 @@ private fun TransactionDialog(
         val category=reviewedCategory
         if(account==null) { validation="حساب را انتخاب کنید.";return }
         if(category==null) { validation="دسته را انتخاب کنید.";return }
-        if(title!=original.title||normalizeDigits(amount).toLongOrNull()!=original.amount||
+        if(title!=original.title||parseManualEntryAmount(amount)!=original.amount||
             isIncome!=original.income||category.name!=original.category||account.id!=original.accountId||
             dateMillis!=original.dateMillis||note!=original.note||store!=original.store) {
             validation="تکثیر از تراکنش اصلی انجام می‌شود؛ ابتدا تغییرات را ذخیره یا لغو کنید."
@@ -1447,9 +1448,7 @@ private fun TransactionDialog(
                     )
                     OutlinedTextField(
                         value=amount,
-                        onValueChange={newAmount->
-                            amount=newAmount.filter{char->char.isDigit()||char in "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩"}
-                        },
+                        onValueChange={newAmount->amount=newAmount},
                         label={Text("مبلغ به تومان")},
                         keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),
                         singleLine=true,enabled=!saving,readOnly=sourceStale

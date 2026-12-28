@@ -69,6 +69,8 @@ import androidx.compose.ui.unit.dp
 import com.polino.app.data.ChequeReminderEntity
 import com.polino.app.data.GoalEntity
 import com.polino.app.data.ReviewedGoalWrite
+import com.polino.app.data.parseManualEntryAmount
+import com.polino.app.data.parseOptionalSavedAmount
 import com.polino.app.data.AccountWriterResult
 import com.polino.app.data.InstallmentEntity
 import com.polino.app.data.NoteEntity
@@ -661,7 +663,7 @@ private fun GoalSheet(
                     label = "مبلغ کل هدف (تومان)",
                     required = true,
                     value = targetText,
-                    onValueChange = { targetText = it.filterDigits() },
+                    onValueChange = { targetText = it },
                     numeric = true,
                     enabled = !saving
                 )
@@ -671,7 +673,7 @@ private fun GoalSheet(
                     label = "مبلغ پس‌انداز شده تا کنون (تومان)",
                     required = false,
                     value = savedText,
-                    onValueChange = { savedText = it.filterDigits() },
+                    onValueChange = { savedText = it },
                     numeric = true,
                     enabled = !saving
                 )
@@ -768,8 +770,8 @@ private fun GoalSheet(
                     enabled = !saving && !accountChoice.loading,
                     onClick = save@{
                         if(saving || accountChoice.loading)return@save
-                        val parsedTarget = normalizeDigits(targetText).toLongOrNull()
-                        val parsedSaved = if (savedText.isBlank()) 0L else normalizeDigits(savedText).toLongOrNull()
+                        val parsedTarget = parseManualEntryAmount(targetText)
+                        val parsedSaved = parseOptionalSavedAmount(savedText)
                         val account=accountChoice.selected
                         validation = when {
                             title.isBlank() -> "عنوان هدف را وارد کنید."
@@ -872,7 +874,4 @@ private fun goalSheetFieldColors() = OutlinedTextFieldDefaults.colors(
     cursorColor = Color.White
 )
 
-/** فقط ارقام لاتین، فارسی و عربی می‌مانند؛ مثل فیلد مبلغ دیالوگ قدیمی هدف. */
-private fun String.filterDigits(): String = filter { char ->
-    char.isDigit() || char in "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩"
-}
+

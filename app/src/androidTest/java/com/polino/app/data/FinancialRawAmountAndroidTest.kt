@@ -224,6 +224,13 @@ class FinancialRawAmountAndroidTest {
     }
     private fun goalErrors()=listOf("مبلغ معتبر وارد کنید.","مبلغ پس‌اندازشده معتبر نیست.","عنوان هدف را وارد کنید.","حساب مرتبط را انتخاب کنید.")
     private fun ledgerErrors()=listOf("عنوان و مبلغ معتبر وارد کنید.",ReviewedTransactionStatus.INVALID.message)
+    private fun requireInvalidRaw(label:String,attempt:String,external:Boolean,error:String) {
+        // A lazy sheet header can be clipped while still mounted. Observe the
+        // actual validation and then reveal/read the same form's actual draft.
+        requireText(error).assertIsDisplayed()
+        assertEquals("Invalid raw draft must be retained",attempt,readRaw(label,external))
+        marker("actual displayed validation '$error'; unchanged raw draft '$attempt'")
+    }
     private fun openGoalCreate(name:String) {
         tapDesc("هدف مالی جدید");requireText("تعریف هدف مالی جدید")
         assertEquals(name,attemptRaw("عنوان هدف مالی",name,true))
@@ -241,8 +248,9 @@ class FinancialRawAmountAndroidTest {
         val ctx=context();val db=openDb(ctx);val repository=TransactionRepository(ctx);val budgets=BudgetRepository(ctx)
         requireFresh(db,budgets)
         val problems=mutableListOf<String>()
-        val cases=listOf("-100" to null,"1.5" to null,"+2" to null,
-            "۱۲۳۴۵" to 12345L,"٢٣٤٥٦" to 23456L,"9223372036854775808" to null)
+        val cases=listOf("-100" to null,"1.5" to null,"+2" to null,"0" to null,"1,000" to null,
+            "۱۲۳۴۵" to 12345L,"٢٣٤٥٦" to 23456L,"9223372036854775808" to null,
+            "9223372036854775807" to Long.MAX_VALUE)
         try {
             seed(db)
             for((attempt,validAmount) in cases) {
@@ -258,10 +266,19 @@ class FinancialRawAmountAndroidTest {
                     marker("actual transaction attempted='$attempt' displayed='$raw'; durable before=${old.amount} after=${actual.amount}; exact V4 unchanged=${after==before}")
                     if(validAmount==null) {
                         recordInvalid(problems,"transaction",attempt,raw,after==before)
-                        if(!dismissed) {
-                            recordInvalid(problems,"transaction retained raw",attempt,readRaw("مبلغ به تومان",false),after==before)
-                            tap("انصراف")
-                        }
+                        assertFalse("Invalid transaction editor remains mounted",dismissed)
+                        requireInvalidRaw("مبلغ به تومان",attempt,false,"عنوان و مبلغ معتبر وارد کنید.")
+                        assertEquals(before,after)
+                        if(attempt=="-100"){
+                            tap("تکثیر این تراکنش")
+                            requireInvalidRaw("مبلغ به تومان",attempt,false,"تکثیر از تراکنش اصلی انجام می‌شود؛ ابتدا تغییرات را ذخیره یا لغو کنید.")
+                            assertEquals(before,repository.captureManualBackupV4(budgets))
+                            marker("actual malformed raw unsaved Copy blocked; no physical change")
+                            assertEquals("321",attemptRaw("مبلغ به تومان","321",false))
+                            tap("ذخیره");assertTrue(awaitTerminal("ویرایش تراکنش",ledgerErrors()))
+                            checkLedger(before,repository.captureManualBackupV4(budgets),old.copy(amount=321))
+                            marker("actual same mounted transaction corrected and persisted exactly 321")
+                        }else tap("انصراف")
                     } else {
                         assertEquals(attempt,raw);assertTrue(dismissed)
                         checkLedger(before,after,old.copy(amount=validAmount))
@@ -280,7 +297,7 @@ class FinancialRawAmountAndroidTest {
         val problems=mutableListOf<String>()
         try {
             seed(db)
-            for((index,attempt) in listOf("-100","1.5","9223372036854775808","۱۲۳۴۵").withIndex()) {
+            for((index,attempt) in listOf("-100","1.5","0","1,000","9223372036854775808","۱۲۳۴۵","9223372036854775807").withIndex()) {
                 val name="Fixture raw create goal $index"
                 ActivityScenario.launch(MainActivity::class.java).use {
                     openGoals()
@@ -294,18 +311,27 @@ class FinancialRawAmountAndroidTest {
                     val after=repository.captureManualBackupV4(budgets)
                     val added=after.legacy.primary.goals.filter{g->before.legacy.primary.goals.none{it.id==g.id}}
                     marker("actual goal create attempted target='$attempt' displayed='$raw'; physical new rows=${added.size}, targets=${added.map{it.target}}; exact=${after==before}")
-                    if(attempt!="۱۲۳۴۵"){
+                    val validAmount=when(attempt){"۱۲۳۴۵"->12345L;"9223372036854775807"->Long.MAX_VALUE;else->null}
+                    if(validAmount==null){
                         recordInvalid(problems,"goal create target",attempt,raw,after==before)
-                        if(!dismissed){
-                            recordInvalid(problems,"goal retained target",attempt,readRaw(targetLabel,true),after==before)
-                            tapDesc("بستن")
-                        }
+                        requireInvalidRaw(targetLabel,attempt,true,"مبلغ معتبر وارد کنید.")
+                        assertEquals(before,after)
+                        assertEquals(name,readRaw("عنوان هدف مالی",true));assertEquals("",readRaw(savedLabel,true))
+                        if(attempt=="-100"){
+                            assertEquals("321",attemptRaw(targetLabel,"321",true))
+                            tap("ساخت هدف مالی");assertTrue(awaitTerminal("تعریف هدف مالی جدید",goalErrors()))
+                            val corrected=repository.captureManualBackupV4(budgets)
+                            val row=corrected.legacy.primary.goals.single{g->before.legacy.primary.goals.none{it.id==g.id}}
+                            assertEquals(name,row.name);assertEquals(321L,row.target);assertEquals(0L,row.savedAmount);assertEquals(account.id,row.accountId)
+                            checkGoal(before,corrected,row,true)
+                            marker("actual same mounted goal create corrected and persisted exactly 321, blank saved=0")
+                        }else tapDesc("بستن")
                     } else {
                         assertEquals(attempt,raw);assertTrue(dismissed);assertEquals(1,added.size)
                         val row=added.single()
-                        assertEquals(name,row.name);assertEquals(12345L,row.target);assertEquals(0L,row.savedAmount);assertEquals(account.id,row.accountId)
+                        assertEquals(name,row.name);assertEquals(validAmount,row.target);assertEquals(0L,row.savedAmount);assertEquals(account.id,row.accountId)
                         checkGoal(before,after,row,true)
-                        marker("actual valid Persian goal target and deliberate optional blank saved=0")
+                        marker("actual valid goal target $validAmount and deliberate optional blank saved=0")
                     }
                     assertValid(after)
                 }
@@ -334,9 +360,11 @@ class FinancialRawAmountAndroidTest {
                 checkGoal(before,after,row,true)
                 marker("actual valid Arabic goal target/saved integer control")
             }
-            val cases=listOf(savedLabel to "-10",savedLabel to "1.5",savedLabel to "x",
-                targetLabel to "1.5",savedLabel to "9223372036854775808",targetLabel to "9223372036854775808",
-                savedLabel to "",targetLabel to "۳۰۰۰۰",savedLabel to "١٢")
+            val cases=listOf(savedLabel to "-10",savedLabel to "1.5",savedLabel to "x",savedLabel to " ",
+                targetLabel to "1.5",targetLabel to "0",savedLabel to "1,000",
+                savedLabel to "9223372036854775808",targetLabel to "9223372036854775808",
+                savedLabel to "",targetLabel to "۳۰۰۰۰",savedLabel to "١٢",savedLabel to "۰",
+                targetLabel to "9223372036854775807",savedLabel to "9223372036854775807")
             for((label,attempt) in cases) {
                 ActivityScenario.launch(MainActivity::class.java).use {
                     openGoals();openGoalEdit()
@@ -348,13 +376,20 @@ class FinancialRawAmountAndroidTest {
                     val after=repository.captureManualBackupV4(budgets)
                     val actual=after.legacy.primary.goals.single()
                     marker("actual goal edit '$label' attempted='$attempt' displayed='$raw'; durable target ${old.target}->${actual.target}, saved ${old.savedAmount}->${actual.savedAmount}; exact=${after==before}")
-                    val validAmount=when(attempt){""->0L;"۳۰۰۰۰"->30000L;"١٢"->12L;else->null}
+                    val validAmount=when(attempt){"","۰"->0L;"۳۰۰۰۰"->30000L;"١٢"->12L;"9223372036854775807"->Long.MAX_VALUE;else->null}
                     if(validAmount==null){
                         recordInvalid(problems,"goal edit $label",attempt,raw,after==before)
-                        if(!dismissed){
-                            recordInvalid(problems,"goal retained $label",attempt,readRaw(label,true),after==before)
-                            tapDesc("بستن")
-                        }
+                        requireInvalidRaw(label,attempt,true,if(label==targetLabel)"مبلغ معتبر وارد کنید." else "مبلغ پس‌اندازشده معتبر نیست.")
+                        assertEquals(before,after)
+                        assertEquals(old.name,readRaw("عنوان هدف مالی",true))
+                        assertEquals(if(label==targetLabel)old.savedAmount.toString() else old.target.toString(),
+                            readRaw(if(label==targetLabel)savedLabel else targetLabel,true))
+                        if(attempt=="-10"){
+                            assertEquals("42",attemptRaw(savedLabel,"42",true))
+                            tap("ذخیره تغییرات");assertTrue(awaitTerminal("ویرایش هدف مالی",goalErrors()))
+                            checkGoal(before,repository.captureManualBackupV4(budgets),old.copy(savedAmount=42),false)
+                            marker("actual same mounted goal edit corrected and persisted exactly 42")
+                        }else tapDesc("بستن")
                     } else {
                         assertEquals(attempt,raw);assertTrue(dismissed)
                         checkGoal(before,after,if(label==targetLabel)old.copy(target=validAmount) else old.copy(savedAmount=validAmount),false)

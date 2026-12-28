@@ -18,8 +18,8 @@ internal enum class ManualEntrySaveResult {
     APPLIED, ALREADY_APPLIED, INVALID, ACCOUNT_STALE, CATEGORY_STALE, ID_CONFLICT, FAILED
 }
 
-/** Only an exact positive integer number of toman; no sign, fraction, grouping or overflow. */
-internal fun parseManualEntryAmount(raw: String): Long? {
+/** Only unsigned integer digits in the accepted ASCII/Persian/Arabic scripts. */
+private fun parseExactUnsignedToman(raw: String): Long? {
     if(raw.isEmpty() || raw.length > 19) return null
     val normalized = buildString(raw.length) {
         for(ch in raw) append(when(ch) {
@@ -29,8 +29,16 @@ internal fun parseManualEntryAmount(raw: String): Long? {
             else -> return null
         })
     }
-    return normalized.toLongOrNull()?.takeIf { it > 0L }
+    return normalized.toLongOrNull()
 }
+
+/** Required monetary fields: exact positive integer, no sign/fraction/grouping. */
+internal fun parseManualEntryAmount(raw: String): Long? =
+    parseExactUnsignedToman(raw)?.takeIf { it > 0L }
+
+/** Optional saved amount: only deliberately empty raw text means zero. */
+internal fun parseOptionalSavedAmount(raw: String): Long? =
+    if(raw.isEmpty()) 0L else parseExactUnsignedToman(raw)
 
 internal fun isManualCategoryAvailable(category: CategoryEntity, categories: List<CategoryEntity>, income: Boolean): Boolean {
     if(categories.none { it == category }) return false
