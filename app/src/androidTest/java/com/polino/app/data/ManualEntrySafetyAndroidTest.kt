@@ -135,15 +135,17 @@ class ManualEntrySafetyAndroidTest {
             val keyboard=visibleKeyboardPackage()
             if(keyboard!=null) {
                 marker("observed actual IME $keyboard; one Back")
-                assertTrue("Actual keyboard Back was not delivered",device.pressBack())
+                val injected=device.pressKeyCode(android.view.KeyEvent.KEYCODE_BACK)
+                marker("single KEYCODE_BACK injection reported=$injected")
                 composeRule.waitUntil(10000) { visibleKeyboardPackage()==null }
                 marker("actual IME absent after Back")
+                assertTrue("Actual KEYCODE_BACK injection was not successful",injected)
             }
             composeRule.waitForIdle()
         }
         fun verifyDetails() {
             fields.forEach { (label,value)->exactField(label,value,false) }
-            hideKeyboardIfVisible()
+            assertNull("IME reappeared without a new edit",visibleKeyboardPackage())
             // The input sheet and exact displayed save stay present after an IME dismissal.
             button(save).assertIsDisplayed()
         }
