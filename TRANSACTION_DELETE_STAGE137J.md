@@ -6,3 +6,6 @@ Two synthetic real MainActivity Home and History methods on API26/35, standard n
 
 ## R00a isolated synthetic fixture cleanup only
 R00 both APIs actual History confirmed two independently newer rows deleted and a missing source silently dismissed; normal cancel/confirm control exact. Home was blocked by the prior method's retained synthetic records, before actual UI. Now only after the actual initial empty-fixture prerequisite succeeds, mark ownership and clean exact fixture budget composite key, five transaction IDs, one category, three accounts, and two provenance rows with bound namespace/IDs, then verify all primary/provenance/budget tables empty before closing. No cleanup if initial fresh prerequisite failed, no assertion/product/workflow changes. Fresh exact diagnostic run required for actual Home evidence.
+
+## R00b QA compile correction
+R00a instrumentation compilation failed before any real test at fixture bound SQL array line278 with Kotlin TYPE_INTERSECTION_AS_REIFIED_ERROR (mixed String/Long arguments). Explicit Any? array element type only, same bound namespace/IDs, same ownership, cleanup and business assertions. No product/workflow changes. Fresh exact diagnostic run, old failed compilation retained.

@@ -275,7 +275,7 @@ class TransactionReviewedDeleteSafetyAndroidTest {
                     db.withTransaction {
                         db.openHelper.writableDatabase.execSQL(
                             "DELETE FROM sms_provenance_v1 WHERE namespace=? AND providerRowId IN (?,?)",
-                            arrayOf("fixture_tx_delete",1L,2L))
+                            arrayOf<Any?>("fixture_tx_delete",1L,2L))
                         listOf(source,other,normal,missing,sentinel).forEach{db.transactionDao().deleteById(it.id)}
                         db.categoryDao().deleteByName(category.name)
                         listOf(sourceAccount,reserve,fresh).forEach{db.accountDao().deleteById(it.id)}
