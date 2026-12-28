@@ -137,7 +137,13 @@ class ManualEntrySafetyAndroidTest {
                     bounds.width()>0 && bounds.height()>0
                 }
             }
-        fun hideKeyboardIfVisible() {
+        fun hideKeyboardIfVisible(waitForAppearance:Boolean=false):Boolean {
+            if(waitForAppearance && visibleKeyboardPackage()==null) {
+                // A real SetText may asynchronously show the IME after its text
+                // semantics have already updated. Observe its window, not a sleep.
+                try { composeRule.waitUntil(5000) { visibleKeyboardPackage()!=null } }
+                catch(_:ComposeTimeoutException) { marker("no actual IME during bounded appearance check") }
+            }
             val keyboard=visibleKeyboardPackage()
             if(keyboard!=null) {
                 marker("observed actual IME $keyboard; one Back")
@@ -148,6 +154,7 @@ class ManualEntrySafetyAndroidTest {
                 assertTrue("Actual KEYCODE_BACK injection was not successful",injected)
             }
             composeRule.waitForIdle()
+            return keyboard!=null
         }
         fun verifyDetails() {
             fields.forEach { (label,value)->exactField(label,value,false) }
@@ -162,9 +169,19 @@ class ManualEntrySafetyAndroidTest {
                 marker("exact optional edit completed: $label")
                 // A new edit may open a distinct actual keyboard. Reveal the
                 // next field only after that observed keyboard is absent.
-                hideKeyboardIfVisible()
+                var dismissed=hideKeyboardIfVisible(waitForAppearance=true)
+                if(!dismissed && visibleKeyboardPackage()!=null)
+                    dismissed=hideKeyboardIfVisible()
                 exactField(label,value,false)
-                assertNull("IME reappeared without a new edit",visibleKeyboardPackage())
+                if(visibleKeyboardPackage()!=null) {
+                    assertFalse("IME reappeared after one actual Back for this edit",dismissed)
+                    // Initial absence was not a dismissal. A delayed actual IME
+                    // can be handled once, then the exact field is rechecked.
+                    marker("late actual IME observed before any Back for this edit")
+                    hideKeyboardIfVisible()
+                    exactField(label,value,false)
+                }
+                assertNull("IME remains or reappeared after exact edit verification",visibleKeyboardPackage())
             }
             verifyDetails()
         }
@@ -226,7 +243,6 @@ class ManualEntrySafetyAndroidTest {
                 // write rejects and preserves exact optional fields; observing the
                 // new label is not an explicit review. Second Save still rejects.
                 setDetails()
-                val oldAccountChoice=button("Fixture Entry Account").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
                 tap("Fixture Entry Account")
                 val reviewedAccount=db.accountDao().getAll().single{it.id==account}
                 db.accountDao().upsert(reviewedAccount.copy(name="Fixture Renamed Account"))
@@ -236,18 +252,21 @@ class ManualEntrySafetyAndroidTest {
                 requireText("حساب انتخاب‌شده دیگر معتبر نیست.")
                 verifyDetails()
                 requireText("Fixture Renamed Account")
-                marker("same-ID rename refreshed; attempt without reselect")
+                assertTrue("Obsolete account label must not remain an actionable current choice",
+                    composeRule.onAllNodes(hasText("Fixture Entry Account") and hasClickAction()).fetchSemanticsNodes().isEmpty())
+                marker("same-ID rename refreshed; obsolete label absent; attempt without reselect")
                 tap(save)
                 assertEquals("Same-ID account rename requires explicit reselection",beforeRename,
                     awaitObservation("renamed account no reselect",beforeRename.size,"حساب را انتخاب کنید."))
                 requireText("حساب را انتخاب کنید.")
                 verifyDetails()
-                // A captured actual callback from the previous displayed choice
-                // can arrive after refresh; it is not review of the new label.
-                composeRule.runOnIdle { assertTrue(oldAccountChoice()) }
-                marker("delayed old account callback delivered")
+                // Revisit the live renamed control without selecting it. Do not
+                // invoke a detached Compose Modifier callback as if it were user input.
+                requireText("Fixture Renamed Account")
+                assertTrue(composeRule.onAllNodes(hasText("Fixture Entry Account") and hasClickAction()).fetchSemanticsNodes().isEmpty())
+                marker("live changed account inspected, no selection action")
                 tap(save)
-                assertEquals(beforeRename,awaitObservation("old account callback no reselect",beforeRename.size,"حساب را انتخاب کنید."))
+                assertEquals(beforeRename,awaitObservation("renamed account repeated save no reselect",beforeRename.size,"حساب را انتخاب کنید."))
                 requireText("حساب را انتخاب کنید.")
                 verifyDetails()
                 // Explicit review of the new account label only; category retained.
@@ -287,7 +306,6 @@ class ManualEntrySafetyAndroidTest {
                 tap(save)
                 assertEquals(beforeUnselectedCategory,awaitObservation("unselected category",beforeUnselectedCategory.size,"دسته را انتخاب کنید."))
                 requireText("دسته را انتخاب کنید.")
-                val oldCategoryChoice=button(category).fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
                 tap(category)
                 setDetails()
                 val reviewedCategory=db.categoryDao().getAll().single{it.name==category}
@@ -301,16 +319,17 @@ class ManualEntrySafetyAndroidTest {
                 tap("همه دسته‌ها")
                 requireText("Fixture parent expense")
                 requireText(category)
-                marker("same-key category changed parent; attempt without reselect")
+                button(category).assertIsNotSelected()
+                marker("same-key category changed parent; actual new chip not selected; attempt without reselect")
                 tap(save)
                 assertEquals("Same-key category parent change requires explicit reselection",beforeParentRows,
                     awaitObservation("category parent no reselect",beforeParentRows.size,"دسته را انتخاب کنید."))
                 requireText("دسته را انتخاب کنید.")
                 verifyDetails()
-                composeRule.runOnIdle { assertTrue(oldCategoryChoice()) }
-                marker("delayed old category callback delivered")
+                button(category).assertIsNotSelected()
+                marker("live changed category chip still not selected")
                 tap(save)
-                assertEquals(beforeParentRows,awaitObservation("old category callback no reselect",beforeParentRows.size,"دسته را انتخاب کنید."))
+                assertEquals(beforeParentRows,awaitObservation("category parent repeated save no reselect",beforeParentRows.size,"دسته را انتخاب کنید."))
                 requireText("دسته را انتخاب کنید.")
                 verifyDetails()
                 // Explicit review of the refreshed child only; account retained.
