@@ -15,7 +15,7 @@ import com.polino.app.BuildConfig
 import com.polino.app.MainActivity
 import com.polino.app.dashboard.JalaliDate
 import com.polino.app.dashboard.money
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -231,4 +231,172 @@ class RecurringMaterializationSafetyAndroidTest {
             assertTrue(problems.joinToString("\n"),problems.isEmpty())
         } finally { cleanup(db,budgets,current);db.close() }
     }
+    @Test fun physicalRecurringBatchRollbackConcurrentClaimsBoundedCalendarAndStaleReferences()=runBlocking {
+        val ctx=context();val db=openDb(ctx);val repository=TransactionRepository(ctx);val budgets=BudgetRepository(ctx)
+        requireFresh(db,budgets)
+        val current=JalaliDate.currentJalaliYearMonth()
+        val lateLedger="fixture_recurring_second_month_abort"
+        try {
+            val rule=seed(db,budgets,current)
+            val baseline=repository.captureManualBackupV4(budgets)
+            assertValid(baseline)
+            installMarkerFailure(db,current)
+            assertEquals(RecurringMaterializationResult.Failed,repository.materializeDueRecurring(current))
+            assertEquals("Late marker trigger must roll back all actual rows",baseline,repository.captureManualBackupV4(budgets))
+            removeMarkerFailure(db)
+            marker("physical late marker rollback exact all raw V4")
+            db.openHelper.writableDatabase.execSQL("CREATE TRIGGER $lateLedger BEFORE INSERT ON transactions WHEN NEW.title='$ruleTitle' AND NEW.dateMillis=${date(current)} BEGIN SELECT RAISE(ABORT,'synthetic second month insert'); END")
+            assertEquals(RecurringMaterializationResult.Failed,repository.materializeDueRecurring(current))
+            assertEquals("Second monthly insert failure rolls back first",baseline,repository.captureManualBackupV4(budgets))
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER $lateLedger")
+            marker("physical second monthly insert rollback exact all raw V4")
+            assertEquals(RecurringMaterializationResult.Failed,materializeRecurringStartup(db,current){"fixture-recurring-sentinel"})
+            assertEquals("A generated ledger id conflict must never replace old ledger",baseline,repository.captureManualBackupV4(budgets))
+            marker("physical deterministic UUID conflict ABORT leaves exact old ledger")
+            
+            // Independent real Room instances, same rule/current month, simultaneous start.
+            val other=TransactionRepository(ctx)
+            val start=CompletableDeferred<Unit>()
+            val results=coroutineScope {
+                val one=async(Dispatchers.IO){start.await();repository.materializeDueRecurring(current)}
+                val two=async(Dispatchers.IO){start.await();other.materializeDueRecurring(current)}
+                start.complete(Unit)
+                listOf(one.await(),two.await())
+            }
+            assertTrue("Both concurrent claims must report a precise outcome: $results",results.all{it is RecurringMaterializationResult.Applied})
+            assertEquals(listOf(0,2),results.map{(it as RecurringMaterializationResult.Applied).count}.sorted())
+            val applied=repository.captureManualBackupV4(budgets)
+            assertValid(applied)
+            val problems=mutableListOf<String>()
+            verifyApplied(baseline,applied,rule,current,problems,"physical concurrent startup batch")
+            assertTrue(problems.joinToString("\n"),problems.isEmpty())
+            assertEquals(RecurringMaterializationResult.Applied(0),other.materializeDueRecurring(current))
+            assertEquals(applied,repository.captureManualBackupV4(budgets))
+            
+            // A valid rule is still pending when each defective due row is encountered.
+            // No silent partial success, no marker movement, no guessed account/category.
+            val validPending=rule.copy(id="fixture-valid-pending",title="Fixture A valid pending")
+            val invalid=rule.copy(id="fixture-invalid-due",title="Fixture Z invalid due")
+            db.recurringDao().upsert(validPending)
+            val cases=listOf(
+                invalid.copy(startYearMonth="bad") to RecurringMaterializationBlock.INVALID_CALENDAR,
+                invalid.copy(startYearMonth="1405-13") to RecurringMaterializationBlock.INVALID_CALENDAR,
+                invalid.copy(lastAppliedYearMonth=previous(previous(current))) to RecurringMaterializationBlock.INVALID_CALENDAR,
+                invalid.copy(startYearMonth="0001-01") to RecurringMaterializationBlock.TOO_MANY_MONTHS,
+                invalid.copy(dayOfMonth=0) to RecurringMaterializationBlock.INVALID_RULE,
+                invalid.copy(amount=0L) to RecurringMaterializationBlock.INVALID_RULE,
+                invalid.copy(title=" ") to RecurringMaterializationBlock.INVALID_RULE,
+                invalid.copy(accountId="fixture-no-such-account") to RecurringMaterializationBlock.ACCOUNT_MISSING,
+                invalid.copy(category="fixture-no-such-category") to RecurringMaterializationBlock.CATEGORY_INVALID,
+                invalid.copy(income=true) to RecurringMaterializationBlock.CATEGORY_INVALID
+            )
+            for((bad,reason) in cases) {
+                db.recurringDao().upsert(bad)
+                val beforeBad=repository.captureManualBackupV4(budgets)
+                assertEquals(RecurringMaterializationResult.Blocked(reason),repository.materializeDueRecurring(current))
+                assertEquals("Blocked due rule must preserve all raw rows: $reason",beforeBad,repository.captureManualBackupV4(budgets))
+                marker("physical blocked due rule $reason; entire batch untouched")
+                db.recurringDao().deleteById(bad.id)
+            }
+            db.recurringDao().deleteById(validPending.id)
+            assertEquals(applied,repository.captureManualBackupV4(budgets))
+            assertEquals(RecurringMaterializationResult.Blocked(RecurringMaterializationBlock.INVALID_CALENDAR),
+                repository.materializeDueRecurring("1405-00"))
+            assertEquals(applied,repository.captureManualBackupV4(budgets))
+
+            // A valid future month, completed current marker and disabled rule do not advance.
+            val future=rule.copy(id="fixture-future-rule",startYearMonth=nextJalaliYearMonth(current))
+            val disabled=rule.copy(id="fixture-disabled-rule",active=false,startYearMonth="bad")
+            db.recurringDao().upsert(future);db.recurringDao().upsert(disabled)
+            val noDue=repository.captureManualBackupV4(budgets)
+            assertEquals(RecurringMaterializationResult.Applied(0),repository.materializeDueRecurring(current))
+            assertEquals(noDue,repository.captureManualBackupV4(budgets))
+            db.recurringDao().deleteById(future.id);db.recurringDao().deleteById(disabled.id)
+            assertEquals(applied,repository.captureManualBackupV4(budgets))
+
+            // Exact Esfand leap-month and Farvardin clamp, no device date mutation.
+            val clamp=rule.copy(id="fixture-clamp-rule",title="Fixture calendar clamp",dayOfMonth=31,startYearMonth="1403-12")
+            db.recurringDao().upsert(clamp)
+            val beforeClamp=repository.captureManualBackupV4(budgets)
+            assertEquals(30,JalaliDate.daysInJalaliMonth(1403,12))
+            assertEquals(RecurringMaterializationResult.Applied(2),repository.materializeDueRecurring("1404-01"))
+            val afterClamp=repository.captureManualBackupV4(budgets)
+            assertValid(afterClamp)
+            val clampRows=newRows(beforeClamp,afterClamp)
+            assertEquals(listOf(date("1403-12",30),date("1404-01",31)).sorted(),clampRows.map{it.dateMillis}.sorted())
+            assertTrue(clampRows.all{it.title==clamp.title&&it.amount==clamp.amount&&it.accountId==clamp.accountId&&it.category==clamp.category&&!it.income})
+            val clampPrimary=afterClamp.legacy.primary
+            val origIds=beforeClamp.legacy.primary.transactions.map{it.id}.toSet()
+            assertEquals(beforeClamp,afterClamp.copy(legacy=afterClamp.legacy.copy(primary=clampPrimary.copy(
+                transactions=clampPrimary.transactions.filter{it.id in origIds},
+                recurring=clampPrimary.recurring.map{if(it.id==clamp.id)clamp else it}))))
+            assertEquals(clamp.copy(lastAppliedYearMonth="1404-01"),clampPrimary.recurring.single{it.id==clamp.id})
+            marker("physical Esfand30/Farvardin31 exact rows, marker and unrelated raw V4")
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS $lateLedger")
+            cleanup(db,budgets,current);db.close()
+        }
+    }
+
+    @Test fun actualMissingRecurringReferencesNeverBootstrapAndBlockBatch()=runBlocking {
+        val ctx=context();val db=openDb(ctx);val repository=TransactionRepository(ctx);val budgets=BudgetRepository(ctx)
+        requireFresh(db,budgets)
+        val current=JalaliDate.currentJalaliYearMonth()
+        try {
+            warmHome(ctx,db)
+            // Default choices on the actual fresh Home are still available.
+            assertTrue(db.accountDao().getAll().any{it.id=="main"})
+            assertTrue(db.categoryDao().getAll().any{it.name==FALLBACK_CATEGORY})
+            db.categoryDao().upsert(cat)
+            val missingMain=RecurringEntity(ruleId,ruleTitle,1200L,false,cat.name,"main",day,previous(current),null,true)
+            db.recurringDao().upsert(missingMain)
+            db.accountDao().getAll().forEach{db.accountDao().deleteById(it.id)}
+            assertTrue(db.accountDao().getAll().isEmpty())
+            val beforeAccount=repository.captureManualBackupV4(budgets)
+            // This intentionally malformed synthetic fixture is not a valid V4;
+            // it must remain exact instead of being silently "repaired".
+            ActivityScenario.launch(MainActivity::class.java).use {
+                denyFixturePermissions()
+                requireActualText(RecurringMaterializationBlock.ACCOUNT_MISSING.message)
+                assertTrue(db.accountDao().getAll().isEmpty())
+                assertEquals(beforeAccount,repository.captureManualBackupV4(budgets))
+                marker("actual stale main due rule visibly blocked; empty account table and raw V4 unchanged")
+            }
+            db.recurringDao().deleteById(missingMain.id)
+            db.accountDao().upsert(acct)
+            db.categoryDao().getAll().forEach{db.categoryDao().deleteByName(it.name)}
+            assertTrue(db.categoryDao().getAll().isEmpty())
+            val missingCategory=missingMain.copy(accountId=acct.id,category=FALLBACK_CATEGORY)
+            db.recurringDao().upsert(missingCategory)
+            val beforeCategory=repository.captureManualBackupV4(budgets)
+            ActivityScenario.launch(MainActivity::class.java).use {
+                denyFixturePermissions()
+                requireActualText(RecurringMaterializationBlock.CATEGORY_INVALID.message)
+                assertTrue(db.categoryDao().getAll().isEmpty())
+                assertEquals(beforeCategory,repository.captureManualBackupV4(budgets))
+                marker("actual stale fallback category due rule visibly blocked; no default categories seeded")
+            }
+            db.recurringDao().deleteById(missingCategory.id)
+            db.accountDao().deleteById(acct.id)
+            db.recurringDao().upsert(missingMain.copy(id="fixture-future-no-seed",startYearMonth=nextJalaliYearMonth(current)))
+            db.recurringDao().upsert(missingMain.copy(id="fixture-inactive-no-seed",active=false,startYearMonth="bad"))
+            // An unrelated synthetic historical orphan and budget make the actual
+            // post-recurring budget marker visible without populating empty
+            // account/category tables. None of these damaged records may be edited.
+            db.transactionDao().insertPayment(TransactionEntity("fixture-recurring-sentinel","Fixture untouched ledger",
+                123L,false,unrelatedCat.name,date(current),"main","untouched note","untouched store"))
+            budgets.setBudget(current,unrelatedCat.name,1L)
+            val beforeNoDue=repository.captureManualBackupV4(budgets)
+            ActivityScenario.launch(MainActivity::class.java).use {
+                denyFixturePermissions()
+                requireActualText("⚠ هشدار بودجه ماه جاری")
+                requireActualText("${unrelatedCat.name}: ${money(123L)} از ${money(1L)} تومان")
+                assertTrue(db.accountDao().getAll().isEmpty())
+                assertTrue(db.categoryDao().getAll().isEmpty())
+                assertEquals(beforeNoDue,repository.captureManualBackupV4(budgets))
+                marker("actual future/inactive rules complete no-due startup; empty choices, marker, historical orphan and raw V4 unchanged")
+            }
+        } finally { cleanup(db,budgets,current);db.close() }
+    }
+
 }

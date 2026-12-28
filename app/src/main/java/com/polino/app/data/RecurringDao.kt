@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 
 @Dao
 internal interface RecurringDao {
@@ -13,6 +14,10 @@ internal interface RecurringDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: RecurringEntity)
+
+    // Never resurrect or overwrite an unrelated rule while advancing its marker.
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateMaterializedRule(item:RecurringEntity):Int
 
     @Query("DELETE FROM recurring WHERE id = :id")
     suspend fun deleteById(id: String)

@@ -113,9 +113,8 @@ import com.polino.app.data.BudgetEntity
 import com.polino.app.data.BudgetRepository
 import com.polino.app.data.CategoryEntity
 import com.polino.app.data.MoneyTransaction
-import com.polino.app.data.RecurringEntity
+import com.polino.app.data.RecurringMaterializationResult
 import com.polino.app.data.TransactionRepository
-import com.polino.app.data.dueYearMonths
 import com.polino.app.data.expenseCategoryNames
 import com.polino.app.data.incomeCategoryNames
 import kotlinx.coroutines.launch
@@ -245,39 +244,34 @@ fun FinanceDashboard(
             // دست نمی‌زند. با پرچم فقط یک‌بار اجرا می‌شود.
             repository.seedDefaultSmsPatternsOnce()
             transactions = repository.getAll()
-            accounts = repository.getAccounts()
-            categories = repository.getCategories()
-            // اعمال تراکنش‌های تکرارشونده عقب‌افتاده تا ماه جاری؛
-            // هر ماه فقط یک‌بار ساخته می‌شود و تکرار نمی‌شود.
+            // Materialization must observe raw references BEFORE any default
+            // account/category bootstrap could make a stale rule appear valid.
+            val rawChoices=repository.readManualEntryChoices()
+            accounts=rawChoices.accounts
+            categories=rawChoices.categories
+            // Read current active rules, create all due rows and advance all
+            // markers atomically. Invalid due rules block the entire batch.
             val currentYm = JalaliDate.currentJalaliYearMonth()
-            var applied = 0
-            repository.getRecurring().filter { it.active }.forEach { rule ->
-                var ruleApplied = false
-                dueYearMonths(rule.startYearMonth, rule.lastAppliedYearMonth, currentYm)
-                    .forEach { ym ->
-                        val parts = ym.split("-")
-                        val jy = parts[0].toInt()
-                        val jm = parts[1].toInt()
-                        val day = minOf(rule.dayOfMonth, JalaliDate.daysInJalaliMonth(jy, jm))
-                        repository.upsert(
-                            MoneyTransaction(
-                                id = UUID.randomUUID().toString(),
-                                title = rule.title,
-                                amount = rule.amount,
-                                income = rule.income,
-                                category = rule.category,
-                                dateMillis = JalaliDate.jalaliToMillis(jy, jm, day),
-                                accountId = rule.accountId
-                            )
-                        )
-                        applied++
-                        ruleApplied = true
+            when (val result=repository.materializeDueRecurring(currentYm)) {
+                is RecurringMaterializationResult.Applied -> {
+                    if(result.count>0) transactions=repository.getAll()
+                    if(repository.getRecurring().isEmpty()) {
+                        // Preserve the established fresh-install bootstrap only
+                        // when no recurring rule exists.
+                        accounts=repository.getAccounts()
+                        categories=repository.getCategories()
+                    } else {
+                        val currentChoices=repository.readManualEntryChoices()
+                        accounts=currentChoices.accounts
+                        categories=currentChoices.categories
                     }
-                if (ruleApplied) {
-                    repository.updateRecurring(rule.copy(lastAppliedYearMonth = currentYm))
                 }
+                is RecurringMaterializationResult.Blocked -> {
+                    error=result.reason.message
+                    return@LaunchedEffect
+                }
+                RecurringMaterializationResult.Failed -> throw IllegalStateException("Recurring startup failed")
             }
-            if (applied > 0) transactions = repository.getAll()
             budgets = budgetRepository.getBudgets(JalaliDate.currentJalaliYearMonth())
         }.onSuccess {
             // Complete private copy only after normal startup finishes successfully.

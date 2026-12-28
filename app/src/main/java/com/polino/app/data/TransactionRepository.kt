@@ -332,6 +332,10 @@ internal class TransactionRepository(context: Context) {
 
     suspend fun getRecurring(): List<RecurringEntity> = recurringDao.getAll()
 
+    /** Home startup only: authoritative due-rule processing, no separate marker write. */
+    suspend fun materializeDueRecurring(currentYearMonth:String):RecurringMaterializationResult =
+        materializeRecurringStartup(database,currentYearMonth)
+
     /** Dedicated reviewed forms; old restore/fixture APIs below deliberately remain separate. */
     suspend fun saveReviewedDebt(input: ReviewedDebtWrite): AccountWriterResult = writeReviewedDebt(database,input)
     suspend fun saveReviewedGoal(input: ReviewedGoalWrite): AccountWriterResult = writeReviewedGoal(database,input)

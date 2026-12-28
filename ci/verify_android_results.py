@@ -14,6 +14,8 @@ EXPECTED = {
     "RecurringMaterializationSafetyAndroidTest": (
         "actualLateMarkerFailureRollsBackThenFreshHomeDoesNotDuplicate",
         "actualNormalRecurringHomeAppliesEachDueMonthExactlyOnce",
+        "physicalRecurringBatchRollbackConcurrentClaimsBoundedCalendarAndStaleReferences",
+        "actualMissingRecurringReferencesNeverBootstrapAndBlockBatch",
     ),
     "AccountWriterSafetyAndroidTest": (
         "actualNoMainDebtAndGoalNeverCreateOrphanRecords",
