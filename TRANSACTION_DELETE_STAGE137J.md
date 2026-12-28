@@ -9,3 +9,6 @@ R00 both APIs actual History confirmed two independently newer rows deleted and 
 
 ## R00b QA compile correction
 R00a instrumentation compilation failed before any real test at fixture bound SQL array line278 with Kotlin TYPE_INTERSECTION_AS_REIFIED_ERROR (mixed String/Long arguments). Explicit Any? array element type only, same bound namespace/IDs, same ownership, cleanup and business assertions. No product/workflow changes. Fresh exact diagnostic run, old failed compilation retained.
+
+## R00c diagnostic isolation by disposable emulator
+R00b API26 and API35 History showed genuine same-ID stale deletes and missing-source silent dismissal; final cleanup freshness failed, and Home remained blocked by shared state. Stop iterative cleanup. The same fixture and exact two diagnostic methods now run in two concrete JUnit runners inheriting the same abstract fixture, each one method per fresh disposable AVD/API class job. Existing initial fresh assertions, actual UI and exact V4 predicates are unchanged; no cleanup/deletion of fixture storage between methods required because the entire AVD is separate. Exact gate lists both one-method classes. Full matrix 64 jobs, 140 actual methods, 383 JVM. Product code unchanged.

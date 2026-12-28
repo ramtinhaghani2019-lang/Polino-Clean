@@ -27,8 +27,7 @@ import java.io.ByteArrayOutputStream
 /** Diagnostic only: real Home/History reviewed transaction deletion and independent
  * disposable synthetic Room writes; no actual user records or settings. */
 @OptIn(ExperimentalTestApi::class)
-@RunWith(AndroidJUnit4::class)
-class TransactionReviewedDeleteSafetyAndroidTest {
+abstract class TransactionReviewedDeleteSafetyFixture {
     @get:Rule val composeRule=createEmptyComposeRule()
     private val sourceAccount=AccountEntity("fixture-edit-account","Fixture Source Account")
     private val reserve=AccountEntity("fixture-edit-reserve","Fixture Reserve Account")
@@ -199,15 +198,13 @@ class TransactionReviewedDeleteSafetyAndroidTest {
         if(history)openHistory(row)else openHome(row)
         observeRaw(row)
     }
-    private suspend fun audit(history:Boolean) {
+    protected suspend fun audit(history:Boolean) {
         val context=ctx();val db=openDb(context);val repository=TransactionRepository(context);val budgets=BudgetRepository(context)
-        var owned=false
         val fixtureMonth=JalaliDate.currentJalaliYearMonth()
         val defects=mutableListOf<String>()
         val route=if(history)"History" else "Home"
         try {
             requireFresh(db,budgets)
-            owned=true
             seed(db)
             budgets.setBudget(fixtureMonth,category.name,4321L)
             val baseline=repository.captureManualBackupV4(budgets);assertValid(baseline)
@@ -267,25 +264,18 @@ class TransactionReviewedDeleteSafetyAndroidTest {
                 if(dismissed)defects.add("Independently missing source silently treated as successful delete")
             }
             assertTrue("$route actual reviewed transaction deletion safety: ${defects.joinToString("; ")}",defects.isEmpty())
-        }finally{
-            try {
-                if(owned) {
-                    // Only exact IDs from this initially empty, disposable fixture.
-                    budgets.deleteBudget(fixtureMonth,category.name)
-                    db.withTransaction {
-                        db.openHelper.writableDatabase.execSQL(
-                            "DELETE FROM sms_provenance_v1 WHERE namespace=? AND providerRowId IN (?,?)",
-                            arrayOf<Any?>("fixture_tx_delete",1L,2L))
-                        listOf(source,other,normal,missing,sentinel).forEach{db.transactionDao().deleteById(it.id)}
-                        db.categoryDao().deleteByName(category.name)
-                        listOf(sourceAccount,reserve,fresh).forEach{db.accountDao().deleteById(it.id)}
-                    }
-                    requireFresh(db,budgets)
-                    marker("exact owned synthetic fixture rows cleaned; all primary/provenance/budget tables empty")
-                }
-            }finally{db.close()}
-        }
+        }finally{db.close()}
     }
+}
+
+// One method per truly fresh disposable matrix AVD. The previous same-class
+// instrumentation methods shared disk state; no generic database cleanup.
+@RunWith(AndroidJUnit4::class)
+class HomeReviewedTransactionDeleteAndroidTest:TransactionReviewedDeleteSafetyFixture() {
     @Test fun actualHomeReviewedTransactionDeletePreservesIndependentNewerRow()=runBlocking{audit(false)}
+}
+
+@RunWith(AndroidJUnit4::class)
+class HistoryReviewedTransactionDeleteAndroidTest:TransactionReviewedDeleteSafetyFixture() {
     @Test fun actualHistoryReviewedTransactionDeletePreservesIndependentNewerRow()=runBlocking{audit(true)}
 }
