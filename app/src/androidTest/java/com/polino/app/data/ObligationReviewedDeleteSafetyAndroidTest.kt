@@ -149,21 +149,42 @@ abstract class ObligationReviewedDeleteFixture {
         marker("actual reviewed card title='$title' state='$state' cardId=${card.id} deleteId=${delete.id}")
         return CardReview(title,state,t.single().id,stateNode.id,delete.id)
     }
-    private fun actualDirectDelete(card:CardReview) {
+    private fun dialogNodes()=composeRule.onAllNodes(isDialog(),useUnmergedTree=true).fetchSemanticsNodes()
+    private fun inDialog(node:SemanticsNode,id:Int)=generateSequence(node){it.parent}.any{it.id==id}
+    private fun actualDirectDelete(card:CardReview,debtRoute:Boolean) {
         val title=displayedLive(card.titleId).fetchSemanticsNode()
         val state=displayedLive(card.stateId).fetchSemanticsNode()
+        val delete=displayedLive(card.deleteId).assertIsEnabled().fetchSemanticsNode()
         assertTrue(title.config.getOrNull(SemanticsProperties.Text)?.any{it.text==card.title}==true)
         assertTrue(state.config.getOrNull(SemanticsProperties.Text)?.any{it.text==card.state}==true)
-        assertTrue("No modal before actual old card action",composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty())
-        marker("actual same old-card displayed direct Delete tap title='${card.title}' state='${card.state}'")
+        val baseline=dialogNodes()
+        val baselineIds=baseline.map{it.id}.toSet()
+        if(debtRoute)assertTrue("Debt route has no pre-existing modal",baseline.isEmpty())
+        else {
+            assertEquals("Exactly one actual installment management sheet already mounted",1,baseline.size)
+            val sheetId=baseline.single().id
+            assertTrue("All three old-card nodes belong to the exact management sheet",
+                listOf(title,state,delete).all{inDialog(it,sheetId)})
+            val header=composeRule.onAllNodes(hasText("قسط جدید"),useUnmergedTree=true).fetchSemanticsNodes()
+            assertEquals("Unique actual installment sheet new-control",1,header.size)
+            assertTrue("New installment control belongs to same baseline sheet",inDialog(header.single(),sheetId))
+        }
+        marker("actual baseline route dialog IDs=$baselineIds; same old-card displayed direct Delete title='${card.title}' state='${card.state}'")
         displayedLive(card.deleteId).assertIsEnabled().performClick()
         composeRule.waitUntil(20000){
             composeRule.onAllNodes(hasText(card.title)).fetchSemanticsNodes().isEmpty()||
-                composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isNotEmpty()
+                dialogNodes().any{it.id !in baselineIds}
         }
-        val hasDialog=composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isNotEmpty()
-        marker("actual baseline direct Delete outcome confirmationVisible=$hasDialog oldCardPresent=${composeRule.onAllNodes(hasText(card.title)).fetchSemanticsNodes().isNotEmpty()}")
-        assertFalse("Baseline route currently has no separate confirmation; do not simulate confirm or cancel",hasDialog)
+        val current=dialogNodes()
+        val newIds=current.map{it.id}.toSet()-baselineIds
+        marker("actual baseline direct Delete outcome originalDialogIds=$baselineIds currentDialogIds=${current.map{it.id}.toSet()} newConfirmationIds=$newIds oldCardPresent=${composeRule.onAllNodes(hasText(card.title)).fetchSemanticsNodes().isNotEmpty()}")
+        assertTrue("Baseline route has no new separate confirmation; do not simulate confirm or cancel",newIds.isEmpty())
+        assertEquals("Exactly the original route modal identities remain",baselineIds,current.map{it.id}.toSet())
+        if(!debtRoute) {
+            val header=composeRule.onAllNodes(hasText("قسط جدید"),useUnmergedTree=true).fetchSemanticsNodes()
+            assertEquals("Actual same installment sheet remains",1,header.size)
+            assertTrue(inDialog(header.single(),baselineIds.single()))
+        }
     }
     private fun debtState(row:DebtEntity)="طلب: ${money(row.amount)}"+if(row.settled)" — تسویه شد" else ""
     private fun installmentState(row:InstallmentEntity)="مبلغ هر قسط: ${money(row.installmentAmount)} — پرداخت‌شده: ${row.paidCount} از ${row.monthCount}"
@@ -208,7 +229,7 @@ abstract class ObligationReviewedDeleteFixture {
                 val authoritative=repository.captureManualBackupV4(budgets);assertValid(authoritative)
                 assertEquals(expected,authoritative)
                 marker("independent exact synthetic $route same-ID change ${if(debtRoute)"settled=false→true amount600→9001" else "paidCount0→1 with newer title/bank"}; matching ledger preserved")
-                actualDirectDelete(reviewed)
+                actualDirectDelete(reviewed,debtRoute)
                 val after=repository.captureManualBackupV4(budgets);assertValid(after)
                 assertEquals("All unrelated primary/ledger/SMS provenance/budget exact",without(authoritative,debtRoute,oldId),without(after,debtRoute,oldId))
                 val durable=if(debtRoute)after.legacy.primary.debts.singleOrNull{it.id==oldId} else after.legacy.primary.installments.singleOrNull{it.id==oldId}
@@ -220,7 +241,7 @@ abstract class ObligationReviewedDeleteFixture {
                 val normalState=if(debtRoute)debtState(normalDebt) else installmentState(normalInstallment)
                 val current=observeCard(normalTitle,normalState)
                 val normalBefore=repository.captureManualBackupV4(budgets);assertValid(normalBefore)
-                actualDirectDelete(current)
+                actualDirectDelete(current,debtRoute)
                 val normalAfter=repository.captureManualBackupV4(budgets);assertValid(normalAfter)
                 assertEquals(without(normalBefore,debtRoute,normalId),normalAfter)
                 marker("actual $route normal current direct Delete removes only exact target; no separate confirmation; unrelated ledger/provenance/budget exact")
