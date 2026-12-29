@@ -129,25 +129,60 @@ abstract class ObligationReviewedDeleteFixture {
     private fun exactId(id:Int)=SemanticsMatcher("exact live actual node id=$id"){it.id==id}
     private fun displayedLive(id:Int):SemanticsNodeInteraction=
         composeRule.onNode(exactId(id),useUnmergedTree=true).assertExists().assertIsDisplayed()
-    private fun observeCard(title:String,state:String):CardReview {
-        requireText(title)
-        requireText(state)
+    private data class AssociatedCard(val card:SemanticsNode,val title:SemanticsNode,val state:SemanticsNode,val delete:SemanticsNode)
+    private fun associateCard(title:String,state:String):AssociatedCard? {
         val t=composeRule.onAllNodes(hasText(title),useUnmergedTree=true).fetchSemanticsNodes()
         val states=composeRule.onAllNodes(hasText(state),useUnmergedTree=true).fetchSemanticsNodes()
         val deletes=composeRule.onAllNodes(hasText("حذف"),useUnmergedTree=true).fetchSemanticsNodes()
-        assertEquals("Unique actual title",1,t.size)
+        if(t.size!=1)return null
         fun within(node:SemanticsNode,id:Int)=generateSequence(node.parent){it.parent}.any{it.id==id}
         val card=generateSequence(t.single().parent){it.parent}.firstOrNull{node->
             states.count{within(it,node.id)}==1&&deletes.count{within(it,node.id)}==1
-        }?:throw AssertionError(diagnostics("actual unique obligation card with exact state and delete"))
+        }?:return null
         val stateNode=states.single{within(it,card.id)}
         val deleteLabel=deletes.single{within(it,card.id)}
         val delete=generateSequence(deleteLabel){it.parent}.firstOrNull{node->
             within(node,card.id)&&node.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)!=null
-        }?:throw AssertionError(diagnostics("actual associated obligation delete"))
-        displayedLive(t.single().id);displayedLive(stateNode.id);displayedLive(delete.id).assertIsEnabled()
-        marker("actual reviewed card title='$title' state='$state' cardId=${card.id} deleteId=${delete.id}")
-        return CardReview(title,state,t.single().id,stateNode.id,delete.id)
+        }?:return null
+        return AssociatedCard(card,t.single(),stateNode,delete)
+    }
+    private fun allCardNodesDisplayed(a:AssociatedCard):Boolean =
+        listOf(a.title,a.state,a.delete).all{node->runCatching{displayedLive(node.id)}.isSuccess}
+    private fun describeNode(node:SemanticsNode):String =
+        "id=${node.id} role=${node.config.getOrNull(SemanticsProperties.Role)} text=${node.config.getOrNull(SemanticsProperties.Text)} bounds=${node.boundsInRoot}"
+    private fun observeCard(title:String,state:String,debtRoute:Boolean):CardReview {
+        requireText(title)
+        requireText(state)
+        var a=associateCard(title,state)?:throw AssertionError(diagnostics("actual unique obligation card with exact state and delete"))
+        if(!allCardNodesDisplayed(a)&&debtRoute){
+            val listMatcher=SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.ScrollToIndex) and
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+            val lists=composeRule.onAllNodes(listMatcher,useUnmergedTree=true).fetchSemanticsNodes()
+            assertEquals("Unique actual Debt owning vertical LazyColumn",1,lists.size)
+            val list=lists.single()
+            assertTrue("Exact associated Debt card belongs to actual list",
+                generateSequence(a.card.parent){it.parent}.any{it.id==list.id})
+            val rows=list.config.getOrNull(SemanticsProperties.CollectionInfo)?.rowCount
+                ?:throw AssertionError(diagnostics("actual Debt collection row count"))
+            // Existing actual Debt source has four fixed list header items.
+            // These exact synthetic reviewed titles have known sorted positions.
+            val index=when(title){
+                debt.personName,normalDebt.personName->4
+                "Fixture authoritative settled debt","Fixture newest settled debt"->5
+                else->throw AssertionError(diagnostics("unreviewed Debt fixture row position"))
+            }
+            assertTrue("Actual Debt bounded exact source index",rows in 5..6&&index<rows)
+            marker("actual clipped Debt card before one scoped reveal title=$title rows=$rows index=$index viewport=${describeNode(list)} card=${describeNode(a.card)} titleNode=${describeNode(a.title)} stateNode=${describeNode(a.state)} deleteNode=${describeNode(a.delete)}")
+            composeRule.onNode(listMatcher,useUnmergedTree=true).assertIsDisplayed().performScrollToIndex(index)
+            composeRule.waitUntil(15000){
+                associateCard(title,state)?.let{allCardNodesDisplayed(it)}==true
+            }
+            a=associateCard(title,state)?:throw AssertionError(diagnostics("actual exact Debt card after one reveal"))
+            marker("actual Debt card after scoped reveal card=${describeNode(a.card)} titleNode=${describeNode(a.title)} stateNode=${describeNode(a.state)} deleteNode=${describeNode(a.delete)}")
+        }
+        displayedLive(a.title.id);displayedLive(a.state.id);displayedLive(a.delete.id).assertIsEnabled()
+        marker("actual reviewed card title='$title' state='$state' cardId=${a.card.id} deleteId=${a.delete.id}")
+        return CardReview(title,state,a.title.id,a.state.id,a.delete.id)
     }
     private fun dialogNodes()=composeRule.onAllNodes(isDialog(),useUnmergedTree=true).fetchSemanticsNodes()
     private fun inDialog(node:SemanticsNode,id:Int)=generateSequence(node){it.parent}.any{it.id==id}
@@ -229,7 +264,7 @@ abstract class ObligationReviewedDeleteFixture {
                 val oldId=if(debtRoute)debt.id else installment.id
                 val oldTitle=if(debtRoute)debt.personName else installment.title
                 val oldState=if(debtRoute)debtState(debt) else installmentState(installment)
-                val reviewed=observeCard(oldTitle,oldState)
+                val reviewed=observeCard(oldTitle,oldState,debtRoute)
                 val before=repository.captureManualBackupV4(budgets);assertValid(before)
                 val p=before.legacy.primary
                 assertEquals(debt,p.debts.single{it.id==debt.id})
@@ -265,7 +300,7 @@ abstract class ObligationReviewedDeleteFixture {
                 val newTitle=if(debtRoute)newDebt.personName else newInstallment.title
                 val newState=if(debtRoute)debtState(newDebt) else installmentState(newInstallment)
                 val newDetails=if(debtRoute)debtDetails(newDebt) else installmentDetails(newInstallment)
-                val latest=observeCard(newTitle,newState)
+                val latest=observeCard(newTitle,newState,debtRoute)
                 assertEquals(authoritative,repository.captureManualBackupV4(budgets))
                 marker("actual explicit latest $route card is displayed with no writes")
                 val secondConfirm=openReview(latest,debtRoute,newDetails)
@@ -291,14 +326,14 @@ abstract class ObligationReviewedDeleteFixture {
                 val newestTitle=if(debtRoute)secondDebt.personName else secondInstallment.title
                 val newestState=if(debtRoute)debtState(secondDebt)else installmentState(secondInstallment)
                 val newestDetails=if(debtRoute)debtDetails(secondDebt)else installmentDetails(secondInstallment)
-                val newest=observeCard(newestTitle,newestState)
+                val newest=observeCard(newestTitle,newestState,debtRoute)
                 val cancelLatest=openReview(newest,debtRoute,newestDetails)
                 assertEquals(secondAuthoritative,repository.captureManualBackupV4(budgets))
                 modalTap(cancelLatest,"انصراف");awaitClosed(cancelLatest)
                 assertEquals(secondAuthoritative,repository.captureManualBackupV4(budgets))
                 marker("actual newest card requires a separate confirmation; cancel preserved exact")
                 // Independent disappearance is not success of this reviewed delete.
-                val missingReview=openReview(observeCard(newestTitle,newestState),debtRoute,newestDetails)
+                val missingReview=openReview(observeCard(newestTitle,newestState,debtRoute),debtRoute,newestDetails)
                 independent.withTransaction{
                     if(debtRoute)independent.debtDao().deleteById(oldId)else independent.installmentDao().deleteById(oldId)
                 }
@@ -313,13 +348,13 @@ abstract class ObligationReviewedDeleteFixture {
                 val normalTitle=if(debtRoute)normalDebt.personName else normalInstallment.title
                 val normalState=if(debtRoute)debtState(normalDebt) else installmentState(normalInstallment)
                 val normalDetails=if(debtRoute)debtDetails(normalDebt)else installmentDetails(normalInstallment)
-                val current=observeCard(normalTitle,normalState)
+                val current=observeCard(normalTitle,normalState,debtRoute)
                 val normalBefore=repository.captureManualBackupV4(budgets);assertValid(normalBefore)
                 val normalCancel=openReview(current,debtRoute,normalDetails)
                 assertEquals(normalBefore,repository.captureManualBackupV4(budgets))
                 modalTap(normalCancel,"انصراف");awaitClosed(normalCancel)
                 assertEquals(normalBefore,repository.captureManualBackupV4(budgets))
-                val normalConfirm=openReview(observeCard(normalTitle,normalState),debtRoute,normalDetails)
+                val normalConfirm=openReview(observeCard(normalTitle,normalState,debtRoute),debtRoute,normalDetails)
                 assertEquals(normalBefore,repository.captureManualBackupV4(budgets))
                 modalTap(normalConfirm,"تأیید حذف");awaitClosed(normalConfirm)
                 composeRule.waitUntil(15000){composeRule.onAllNodes(hasText(normalTitle)).fetchSemanticsNodes().isEmpty()}
