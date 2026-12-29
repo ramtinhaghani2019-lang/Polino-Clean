@@ -83,7 +83,8 @@ internal fun <T> ReviewedObligationDeleteDialog(
                         }finally{busy=false}
                     }
                 }
-            },enabled=!busy&&!stale){Text("تأیید حذف")},
+            },enabled=!busy&&!stale){Text("تأیید حذف")}
+        },
         dismissButton={TextButton(onClick=onDismiss,enabled=!busy){Text("انصراف")}}
     )
 }
