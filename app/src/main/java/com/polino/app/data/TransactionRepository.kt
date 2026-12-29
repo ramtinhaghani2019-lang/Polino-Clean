@@ -372,12 +372,16 @@ internal class TransactionRepository(context: Context) {
         writeReviewedDongi(database, reviewed)
 
     suspend fun deleteInstallment(id: String) = installmentDao.deleteById(id)
+    suspend fun deleteReviewedInstallment(expected:InstallmentEntity):ReviewedObligationDeleteStatus =
+        applyReviewedInstallmentDelete(database,expected)
 
     suspend fun getDebts(): List<DebtEntity> = debtDao.getAll()
 
     suspend fun addDebt(item: DebtEntity) = debtDao.upsert(item)
 
     suspend fun deleteDebt(id: String) = debtDao.deleteById(id)
+    suspend fun deleteReviewedDebt(expected:DebtEntity):ReviewedObligationDeleteStatus =
+        applyReviewedDebtDelete(database,expected)
 
     suspend fun getTasks(): List<TaskEntity> = taskDao.getAll()
 

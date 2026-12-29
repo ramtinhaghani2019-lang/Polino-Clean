@@ -189,6 +189,7 @@ fun ManagementScreen(
     var goals by remember { mutableStateOf<List<GoalEntity>>(emptyList()) }
     var budgetCount by remember { mutableStateOf(0) }
     var installments by remember { mutableStateOf<List<InstallmentEntity>>(emptyList()) }
+    var installmentDeleteCandidate by remember { mutableStateOf<InstallmentEntity?>(null) }
     var pendingInstallmentPayments by remember { mutableStateOf(setOf<String>()) }
     var installmentPaymentMessage by remember { mutableStateOf("") }
     var debts by remember { mutableStateOf<List<DebtEntity>>(emptyList()) }
@@ -762,7 +763,7 @@ fun ManagementScreen(
     if (showInstallmentsSheet) {
         val installmentsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { showInstallmentsSheet = false },
+            onDismissRequest = { if(installmentDeleteCandidate==null)showInstallmentsSheet = false },
             sheetState = installmentsSheetState
         ) {
             if (installmentPaymentMessage.isNotBlank()) {
@@ -901,13 +902,8 @@ fun ManagementScreen(
                                     )
                                 }
                                 TextButton(
-                                    onClick = {
-                                        scope.launch {
-                                            repository.deleteInstallment(installment.id)
-                                            installments = repository.getInstallments()
-                                        }
-                                    },
-                                    enabled = installment.id !in pendingInstallmentPayments
+                                    onClick = { if(installmentDeleteCandidate==null)installmentDeleteCandidate=installment },
+                                    enabled = installment.id !in pendingInstallmentPayments&&installmentDeleteCandidate==null
                                 ) {
                                     Text("حذف")
                                 }
@@ -919,6 +915,33 @@ fun ManagementScreen(
         }
             }
         }
+    }
+
+    installmentDeleteCandidate?.let { expected->
+        ReviewedObligationDeleteDialog(
+            expected=expected,title="حذف قسط",
+            details=listOf("نام: ${expected.title}","مبلغ هر قسط: ${money(expected.installmentAmount)}",
+                "مبلغ کل: ${money(expected.totalAmount)}","پرداخت‌شده: ${expected.paidCount} از ${expected.monthCount}"),
+            onDismiss={installmentDeleteCandidate=null},
+            onDelete={row->repository.deleteReviewedInstallment(row)},
+            onReadLatest={row->repository.getInstallments().singleOrNull{it.id==row.id}},
+            onDeleted={row->
+                installments=installments.filterNot{it.id==row.id}
+                installmentDeleteCandidate=null
+                installmentPaymentMessage="رکورد حذف شد."
+                scope.launch {
+                    try{installments=repository.getInstallments()}
+                    catch(e:CancellationException){throw e}
+                    catch(_:Exception){installmentPaymentMessage="رکورد حذف شد؛ تازه‌سازی فهرست ناموفق بود."}
+                }
+            },
+            onLatest={old,latest->
+                check(latest==null||latest.id==old.id)
+                installments=(installments.filterNot{it.id==old.id}+listOfNotNull(latest)).sortedBy{it.title}
+                installmentDeleteCandidate=null
+                installmentPaymentMessage=if(latest!=null)"اطلاعات جدید نمایش داده شد؛ برای حذف دوباره بررسی کنید." else "این رکورد دیگر وجود ندارد."
+            }
+        )
     }
 
     if (showTasksSheet) {

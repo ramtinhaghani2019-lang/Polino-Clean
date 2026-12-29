@@ -33,6 +33,9 @@ internal interface InstallmentDao {
 
     @Query("DELETE FROM installments WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM installments WHERE id = :id")
+    suspend fun deleteReviewedById(id:String):Int
 }
 
 /** مبلغ هر قسط: تقسیم صحیح؛ باقیمانده در قسط آخر می‌نشیند. */

@@ -122,6 +122,7 @@ internal fun DebtsScreen(
     val context = LocalContext.current
     val repository = remember { TransactionRepository(context) }
     var debts by remember { mutableStateOf<List<DebtEntity>>(emptyList()) }
+    var debtDeleteCandidate by remember { mutableStateOf<DebtEntity?>(null) }
     var pendingSettlements by remember { mutableStateOf(setOf<String>()) }
     var settlementMessage by remember { mutableStateOf("") }
     var showReceivable by remember { mutableStateOf(true) }
@@ -353,13 +354,8 @@ internal fun DebtsScreen(
                                         Text("ویرایش")
                                     }
                                     TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                repository.deleteDebt(debt.id)
-                                                debts = repository.getDebts()
-                                            }
-                                        },
-                                        enabled = debt.id !in pendingSettlements
+                                        onClick = { if(debtDeleteCandidate==null)debtDeleteCandidate=debt },
+                                        enabled = debt.id !in pendingSettlements&&debtDeleteCandidate==null
                                     ) {
                                         Text("حذف")
                                     }
@@ -370,6 +366,33 @@ internal fun DebtsScreen(
                 }
             }
         }
+    }
+
+    debtDeleteCandidate?.let { expected->
+        ReviewedObligationDeleteDialog(
+            expected=expected,title=if(expected.isReceivable)"حذف طلب" else "حذف بدهی",
+            details=listOf("نام: ${expected.personName}","مبلغ: ${money(expected.amount)}",
+                "وضعیت: ${if(expected.settled)"تسویه شد" else "تسویه نشده"}"),
+            onDismiss={debtDeleteCandidate=null},
+            onDelete={row->repository.deleteReviewedDebt(row)},
+            onReadLatest={row->repository.getDebts().singleOrNull{it.id==row.id}},
+            onDeleted={row->
+                debts=debts.filterNot{it.id==row.id}
+                debtDeleteCandidate=null
+                settlementMessage="رکورد حذف شد."
+                scope.launch {
+                    try{debts=repository.getDebts()}
+                    catch(e:CancellationException){throw e}
+                    catch(_:Exception){settlementMessage="رکورد حذف شد؛ تازه‌سازی فهرست ناموفق بود."}
+                }
+            },
+            onLatest={old,latest->
+                check(latest==null||latest.id==old.id)
+                debts=(debts.filterNot{it.id==old.id}+listOfNotNull(latest)).sortedBy{it.personName}
+                debtDeleteCandidate=null
+                settlementMessage=if(latest!=null)"اطلاعات جدید نمایش داده شد؛ برای حذف دوباره بررسی کنید." else "این رکورد دیگر وجود ندارد."
+            }
+        )
     }
 
     if (showSheet) {

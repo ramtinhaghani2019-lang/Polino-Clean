@@ -42,6 +42,9 @@ internal interface DebtDao {
 
     @Query("DELETE FROM debts WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM debts WHERE id = :id")
+    suspend fun deleteReviewedById(id:String):Int
 }
 
 /** جمع طلب‌های تسویه‌نشده و بدهی‌های تسویه‌نشده، به ترتیب. */
