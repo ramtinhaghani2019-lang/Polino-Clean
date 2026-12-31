@@ -91,34 +91,57 @@ class TransactionEditCopySafetyAndroidTest {
         val max=axis.maxValue()
         val remaining=max-before
         assertTrue("Actual bounded positive remaining dialog scroll",!axis.reverseScrolling&&remaining.isFinite()&&remaining>0f&&remaining<=2000f)
-        marker("actual clipped Copy one dialog scroll id=${live.id} range=$before/$max bounds=${copy.boundsInRoot}")
-        composeRule.onNode(scroll,useUnmergedTree=true).assertIsDisplayed()
-            .performSemanticsAction(SemanticsActions.ScrollBy){action->assertTrue("Actual dialog scroll action",action(0f,remaining))}
-        composeRule.waitForIdle()
-        // Observe completion of the single actual scroll; never scroll or click again here.
+        // The first action can stop short on API 26 (observed 25/198).
+        // Allow at most one more real scroll only after measured positive progress
+        // in the very same dialog, to the very same still-clipped control.
         val targetId=copy.id
-        var lastObserved=""
-        try {
-            composeRule.waitUntil(2500) {
-                val active=composeRule.onAllNodes(scroll,useUnmergedTree=true).fetchSemanticsNodes()
-                if(active.size!=1||active.single().id!=live.id)
-                    throw AssertionError("Actual Copy scroll dialog replaced or ambiguous")
-                val current=active.single().config[SemanticsProperties.VerticalScrollAxisRange]
-                val value=current.value()
-                val end=current.maxValue()
-                if(!value.isFinite()||!end.isFinite()||current.reverseScrolling)
-                    throw AssertionError("Actual Copy scroll range unavailable")
-                val target=node.fetchSemanticsNode()
-                if(target.id!=targetId)throw AssertionError("Actual Copy target replaced during scroll")
-                val displayed=runCatching{node.assertIsDisplayed()}.isSuccess
-                lastObserved="range=$value/$end bounds=${target.boundsInRoot} displayed=$displayed"
-                displayed
+        var previous=before
+        repeat(2) { attempt ->
+            val active=composeRule.onAllNodes(scroll,useUnmergedTree=true).fetchSemanticsNodes()
+            assertEquals("Unique unchanged live transaction dialog scroll",1,active.size)
+            assertEquals("Actual Copy dialog identity unchanged",live.id,active.single().id)
+            val current=active.single().config[SemanticsProperties.VerticalScrollAxisRange]
+            val start=current.value()
+            val end=current.maxValue()
+            assertTrue("Actual Copy range unchanged and bounded",
+                start.isFinite()&&end.isFinite()&&!current.reverseScrolling&&end==max&&start>=previous&&start<end)
+            assertEquals("Actual Copy target identity unchanged",targetId,node.fetchSemanticsNode().id)
+            marker("actual clipped Copy scoped scroll attempt=${attempt+1} id=${live.id} range=$start/$end bounds=${node.fetchSemanticsNode().boundsInRoot}")
+            composeRule.onNode(scroll,useUnmergedTree=true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.ScrollBy){action->assertTrue("Actual dialog scroll action",action(0f,end-start))}
+            composeRule.waitForIdle()
+            var lastObserved=""
+            var observed=start
+            var displayed=false
+            try {
+                composeRule.waitUntil(2500) {
+                    val observedContainers=composeRule.onAllNodes(scroll,useUnmergedTree=true).fetchSemanticsNodes()
+                    if(observedContainers.size!=1||observedContainers.single().id!=live.id)
+                        throw AssertionError("Actual Copy scroll dialog replaced or ambiguous")
+                    val observedAxis=observedContainers.single().config[SemanticsProperties.VerticalScrollAxisRange]
+                    observed=observedAxis.value()
+                    if(!observed.isFinite()||observedAxis.maxValue()!=max||observedAxis.reverseScrolling||observed<start||observed>max)
+                        throw AssertionError("Actual Copy scroll range invalid or changed")
+                    val target=node.fetchSemanticsNode()
+                    if(target.id!=targetId)throw AssertionError("Actual Copy target replaced during scroll")
+                    displayed=runCatching{node.assertIsDisplayed()}.isSuccess
+                    lastObserved="range=$observed/$max bounds=${target.boundsInRoot} displayed=$displayed"
+                    displayed
+                }
+            } catch(_:ComposeTimeoutException) {
+                // A measured partial scroll is not a pass and never authorizes a click.
+            } finally {
+                marker("actual Copy post-scroll observation attempt=${attempt+1}: $lastObserved")
             }
-        } finally {
-            marker("actual Copy post-scroll observation: $lastObserved")
+            if(displayed) {
+                node.assertIsDisplayed()
+                marker("actual Copy displayed after ${attempt+1} scoped dialog scroll(s)")
+                return
+            }
+            assertTrue("Actual Copy partial progress, still within original range",observed>start&&observed<max)
+            previous=observed
         }
         node.assertIsDisplayed()
-        marker("actual Copy displayed after one scoped dialog scroll")
     }
     private fun locate(matcher:SemanticsMatcher,label:String):SemanticsNodeInteraction {
         try {
