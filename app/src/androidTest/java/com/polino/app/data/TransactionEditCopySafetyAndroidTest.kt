@@ -17,6 +17,9 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.StaleObjectException
 import com.polino.app.BuildConfig
 import com.polino.app.MainActivity
+import com.polino.app.dashboard.JalaliDate
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -340,13 +343,32 @@ class TransactionEditCopySafetyAndroidTest {
         try {
             seed(db)
             val edited=source.copy(title="Fixture normal reviewed title")
+            val calendarZone=ZoneId.systemDefault()
+            val initialDay=Instant.ofEpochMilli(source.dateMillis).atZone(calendarZone).toLocalDate()
+            val calendar=ManualCalendarActualControls(context.resources.configuration.locales[0],::locate) { composeRule.waitForIdle() }
             ActivityScenario.launch(MainActivity::class.java).use {
                 openHome(source)
                 val before=repository.captureManualBackupV4(budgets);assertValid(before)
+                val initialDateLabel="تاریخ: ${JalaliDate.formatJalali(source.dateMillis)}"
+                requireText(initialDateLabel)
+                tap("تغییر تاریخ")
+                calendar.assertSelected(initialDay)
+                calendar.selectOther(ManualCalendarActualControls.otherDayInMonth(initialDay))
+                calendar.finish(false)
+                requireText(initialDateLabel)
+                assertEquals(before,repository.captureManualBackupV4(budgets))
+                tap("تغییر تاریخ")
+                calendar.assertSelected(initialDay)
+                calendar.finish(true)
+                requireText(initialDateLabel)
+                assertEquals(before,repository.captureManualBackupV4(budgets))
+                assertEquals(calendarZone,ZoneId.systemDefault())
                 setTitle(edited.title)
                 tap("ذخیره");awaitTerminal("normal Home edit")
                 val after=repository.captureManualBackupV4(budgets)
                 checkOnlyRow(before,after,edited)
+                assertEquals("Actual same-date Home edit retains exact legacy timestamp",source.dateMillis,row(after,source.id)!!.dateMillis)
+                marker("actual Home calendar cancel/reopen/same day retained exact legacy timestamp")
                 marker("normal actual Home edit exact one row and all unrelated V4 unchanged")
             }
             ActivityScenario.launch(MainActivity::class.java).use {
@@ -385,6 +407,23 @@ class TransactionEditCopySafetyAndroidTest {
                     transactions=rapidPrimary.transactions.filterNot{it.id==newRapid.single().id}))))
                 assertValid(rapid)
                 marker("rapid two actual copy events produce exactly one fresh row; prior ledger unchanged")
+                // Separate actual History edit after the original copy/rapid assertions.
+                tap(sentinel.title);requireText("ویرایش تراکنش")
+                val historyBefore=repository.captureManualBackupV4(budgets)
+                val storedDay=Instant.ofEpochMilli(sentinel.dateMillis).atZone(calendarZone).toLocalDate()
+                val chosenDay=ManualCalendarActualControls.otherDayInMonth(storedDay)
+                val chosenMillis=chosenDay.atStartOfDay(calendarZone).toInstant().toEpochMilli()
+                tap("تغییر تاریخ")
+                calendar.assertSelected(storedDay)
+                calendar.selectOther(chosenDay)
+                calendar.finish(true)
+                requireText("تاریخ: ${JalaliDate.formatJalali(chosenMillis)}")
+                assertEquals(historyBefore,repository.captureManualBackupV4(budgets))
+                assertEquals(calendarZone,ZoneId.systemDefault())
+                tap("ذخیره");awaitTerminal("actual History calendar change")
+                val historyAfter=repository.captureManualBackupV4(budgets)
+                checkOnlyRow(historyBefore,historyAfter,sentinel.copy(dateMillis=chosenMillis))
+                marker("actual History date change exact local start, all unrelated V4 unchanged")
             }
         }finally{db.clearAllTables();db.close()}
     }

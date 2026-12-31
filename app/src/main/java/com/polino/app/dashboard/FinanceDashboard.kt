@@ -73,8 +73,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -86,7 +84,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1317,7 +1314,6 @@ private fun TransactionDialog(
     val scope=rememberCoroutineScope()
     val eligibleCategories=choices.categories.filter{isManualCategoryAvailable(it,choices.categories,isIncome)}
     val editable=!saving&&!sourceStale
-    val datePickerState=rememberDatePickerState(initialSelectedDateMillis=dateMillis)
 
     suspend fun reloadChoices() {
         try {
@@ -1400,16 +1396,14 @@ private fun TransactionDialog(
     }
 
     if(showDatePicker) {
-        DatePickerDialog(
-            onDismissRequest={showDatePicker=false},
-            confirmButton={
-                TextButton(onClick={
-                    if(editable)datePickerState.selectedDateMillis?.let{dateMillis=it}
-                    showDatePicker=false
-                },enabled=editable){Text("تأیید")}
+        ManualTransactionDateDialog(
+            originalMillis=dateMillis,
+            enabled=editable,
+            onConfirmed={ chosen ->
+                if(editable) { dateMillis=chosen; showDatePicker=false }
             },
-            dismissButton={TextButton(onClick={showDatePicker=false}){Text("انصراف")}}
-        ){DatePicker(state=datePickerState)}
+            onDismiss={showDatePicker=false}
+        )
     }
     if(showDeleteConfirm&&initial!=null) {
         AlertDialog(

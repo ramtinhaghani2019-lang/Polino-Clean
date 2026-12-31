@@ -27,8 +27,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -41,7 +39,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -150,24 +147,15 @@ fun EntryScreen(
     }
 
     val amount = parseManualEntryAmount(amountText)
-    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = dateMillis)
     if (showDatePicker) {
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if(canEdit()) datePickerState.selectedDateMillis?.let { dateMillis = it }
-                        showDatePicker = false
-                    }
-                ) { Text("تأیید") }
+        ManualTransactionDateDialog(
+            originalMillis = dateMillis,
+            enabled = canEdit(),
+            onConfirmed = { chosen ->
+                if (canEdit()) { dateMillis = chosen; showDatePicker = false }
             },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) { Text("انصراف") }
-            }
-        ) {
-            DatePicker(state = datePickerState)
-        }
+            onDismiss = { showDatePicker = false }
+        )
     }
 
     fun appendDigits(digits: String) {

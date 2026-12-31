@@ -16,6 +16,9 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import com.polino.app.BuildConfig
 import com.polino.app.MainActivity
+import com.polino.app.dashboard.JalaliDate
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -253,7 +256,14 @@ class ManualEntrySafetyAndroidTest {
                     device.findObject(By.res(pkg,"permission_deny_button"))?.click()
                 }
                 // Case 1: the original missing-main regression. No implicit account choice.
+                val entryZone = ZoneId.systemDefault()
+                val firstEntryStart = System.currentTimeMillis()
                 open()
+                val firstEntryEnd = System.currentTimeMillis()
+                val initialDay = Instant.ofEpochMilli(firstEntryStart).atZone(entryZone).toLocalDate()
+                assertEquals("Fixture must not straddle a local midnight",initialDay,
+                    Instant.ofEpochMilli(firstEntryEnd).atZone(entryZone).toLocalDate())
+                val calendar = ManualCalendarActualControls(ctx.resources.configuration.locales[0], ::locate) { composeRule.waitForIdle() }
                 tap(save)
                 assertEquals(0,awaitObservation("unselected",0,"حساب را انتخاب کنید.").size)
                 requireText("حساب را انتخاب کنید.")
@@ -291,12 +301,33 @@ class ManualEntrySafetyAndroidTest {
                 verifyDetails()
                 // Explicit review of the new account label only; category retained.
                 tap("Fixture Renamed Account")
+                // The actual calendar opens from the optional quick-entry details.
+                // Cancel a different day, reopen and confirm the original selected day.
+                val dateLabel = "تاریخ تراکنش: ${JalaliDate.formatJalali(firstEntryStart)}"
+                requireText(dateLabel)
+                tap("تغییر تاریخ")
+                calendar.assertSelected(initialDay)
+                calendar.selectOther(ManualCalendarActualControls.otherDayInMonth(initialDay))
+                calendar.finish(false)
+                requireText(dateLabel)
+                assertEquals(beforeRename,repository.getAll())
+                tap("تغییر تاریخ")
+                calendar.assertSelected(initialDay)
+                calendar.finish(true)
+                requireText(dateLabel)
+                assertEquals(beforeRename,repository.getAll())
+                assertEquals(entryZone,ZoneId.systemDefault())
                 tap(save)
                 val renamed=awaitOneNew("renamed account explicitly reselected",beforeRename,account,category)
+                assertTrue("Same date confirmation must preserve the actual entry creation time interval",
+                    renamed.dateMillis in firstEntryStart..firstEntryEnd)
+                marker("actual quick-entry calendar cancel/reopen/same day; raw creation time retained")
 
                 // Case 2b: keep the original deleted-account gate, using a distinct
                 // disposable account so the valid previously saved row is not orphaned.
+                val secondEntryStart=System.currentTimeMillis()
                 open()
+                val secondEntryEnd=System.currentTimeMillis()
                 setDetails()
                 // The expanded fields plus Save reveal can leave the actual account
                 // chip below the viewport. Navigate through the real optional header,
@@ -318,6 +349,17 @@ class ManualEntrySafetyAndroidTest {
                 // before any recomposition or coroutine dispatch can disable the control.
                 tap("Fixture Reserve Account")
                 val beforeRapid=repository.getAll()
+                val secondDay=Instant.ofEpochMilli(secondEntryStart).atZone(entryZone).toLocalDate()
+                assertEquals(secondDay,Instant.ofEpochMilli(secondEntryEnd).atZone(entryZone).toLocalDate())
+                val pickedDay=ManualCalendarActualControls.otherDayInMonth(secondDay)
+                val expectedPickedMillis=pickedDay.atStartOfDay(entryZone).toInstant().toEpochMilli()
+                tap("تغییر تاریخ")
+                calendar.assertSelected(secondDay)
+                calendar.selectOther(pickedDay)
+                calendar.finish(true)
+                requireText("تاریخ تراکنش: ${JalaliDate.formatJalali(expectedPickedMillis)}")
+                assertEquals(beforeRapid,repository.getAll())
+                assertEquals(entryZone,ZoneId.systemDefault())
                 val control=button(save)
                 composeRule.waitUntil(15000) { composeRule.onAllNodes(hasText(save) and hasClickAction() and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
                 val click=control.assertIsEnabled().fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
@@ -326,6 +368,8 @@ class ManualEntrySafetyAndroidTest {
                     assertTrue(click())
                 }
                 val rapid=awaitOneNew("rapid two actual events",beforeRapid,reserve,category)
+                assertEquals("Actual selected local date must persist at its local start",expectedPickedMillis,rapid.dateMillis)
+                marker("actual quick-entry explicit changed date persisted exact local start; rapid save gate retained")
 
                 // Case 4a: no category chosen. Then same category key, compatible new parent.
                 open(chooseCategory=false)
