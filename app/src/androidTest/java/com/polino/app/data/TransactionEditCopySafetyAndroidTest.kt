@@ -95,6 +95,28 @@ class TransactionEditCopySafetyAndroidTest {
         composeRule.onNode(scroll,useUnmergedTree=true).assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.ScrollBy){action->assertTrue("Actual dialog scroll action",action(0f,remaining))}
         composeRule.waitForIdle()
+        // Observe completion of the single actual scroll; never scroll or click again here.
+        val targetId=copy.id
+        var lastObserved=""
+        try {
+            composeRule.waitUntil(2500) {
+                val active=composeRule.onAllNodes(scroll,useUnmergedTree=true).fetchSemanticsNodes()
+                if(active.size!=1||active.single().id!=live.id)
+                    throw AssertionError("Actual Copy scroll dialog replaced or ambiguous")
+                val current=active.single().config[SemanticsProperties.VerticalScrollAxisRange]
+                val value=current.value()
+                val end=current.maxValue()
+                if(!value.isFinite()||!end.isFinite()||current.reverseScrolling)
+                    throw AssertionError("Actual Copy scroll range unavailable")
+                val target=node.fetchSemanticsNode()
+                if(target.id!=targetId)throw AssertionError("Actual Copy target replaced during scroll")
+                val displayed=runCatching{node.assertIsDisplayed()}.isSuccess
+                lastObserved="range=$value/$end bounds=${target.boundsInRoot} displayed=$displayed"
+                displayed
+            }
+        } finally {
+            marker("actual Copy post-scroll observation: $lastObserved")
+        }
         node.assertIsDisplayed()
         marker("actual Copy displayed after one scoped dialog scroll")
     }
