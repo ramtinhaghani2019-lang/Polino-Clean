@@ -78,7 +78,7 @@ class ChequeDueDateSafetyAndroidTest {
     }
     /** If the exact target is clipped or virtualized, reveal only the source-reviewed
      * index in the one live visible LazyColumn. No background scroll or hidden click. */
-    private fun revealAt(matcher: SemanticsMatcher, label: String, scroller: SemanticsMatcher, index: Int): SemanticsNodeInteraction {
+    private fun revealAt(matcher: SemanticsMatcher, label: String, scroller: SemanticsMatcher, index: Int, requireFormProgress: Boolean = false): SemanticsNodeInteraction {
         try {
             composeRule.waitForIdle()
             if (!visible(matcher)) {
@@ -98,6 +98,7 @@ class ChequeDueDateSafetyAndroidTest {
                 assertEquals(1, after.size); assertEquals(live.id, after.single().id)
                 val observed = after.single().config[SemanticsProperties.VerticalScrollAxisRange].value()
                 assertTrue(observed.isFinite())
+                if (requireFormProgress) assertTrue("Actual scoped cheque form scroll made measured progress", observed != before)
                 marker("actual $label revealed prior=$before after=$observed")
                 // The list may recompose an item on scroll; require fresh unique displayed match.
             }
@@ -136,13 +137,15 @@ class ChequeDueDateSafetyAndroidTest {
         locate(hasText("یادآوری چک و قبض"), "Cheque screen")
     }
     private fun formAt(matcher: SemanticsMatcher, label: String, index: Int) =
-        revealAt(formScope and matcher, label, verticalList and hasTestTag("cheque-reminder-form"), index)
+        revealAt(formScope and matcher, label, verticalList and hasTestTag("cheque-reminder-form"), index, requireFormProgress = true)
     private fun openDate() {
+        ensureDateFormReady()
         click(formAt(hasContentDescription("انتخاب تاریخ سررسید") and hasClickAction(), "actual due-date calendar", 3),
             "actual due-date calendar")
         locate(hasTestTag("cheque-reminder-calendar"), "actual cheque calendar dialog")
     }
     private fun requireDraftDate(label: String) {
+        ensureDateFormReady()
         formAt(hasText(label) and hasClickAction(), "actual committed date $label", 3)
     }
     private data class ReviewedCard(val titleId: Int, val statusId: Int, val editId: Int)
@@ -192,6 +195,10 @@ class ChequeDueDateSafetyAndroidTest {
         marker("actual associated card ${row.id} status=$statusText")
         click(displayed(card.editId), "exact associated cheque edit")
         formAt(hasText("ویرایش یادآور"), "actual edit sheet", 0)
+        // API 26 opens the edit sheet with title focused and IME visible.
+        // Wait for actual observed IME resolution before checking a clipped date.
+        stabilizeOpenedForm()
+        formAt(hasText("ویرایش یادآور"), "actual edit sheet", 0)
     }
     private fun assertSheetClosed() {
         composeRule.waitUntil(20000) { composeRule.onAllNodes(hasTestTag("cheque-reminder-form")).fetchSemanticsNodes().isEmpty() }
@@ -227,6 +234,23 @@ class ChequeDueDateSafetyAndroidTest {
         composeRule.waitForIdle()
         locate(hasTestTag("cheque-reminder-form"), "same actual cheque sheet")
     }
+    private fun formIdentity(): Int =
+        locate(hasTestTag("cheque-reminder-form"), "actual visible cheque form").fetchSemanticsNode().id
+
+    private fun stabilizeOpenedForm() {
+        val id = formIdentity()
+        closeObservedIme() // one Back only when the existing observer sees a visible IME
+        assertEquals("Actual cheque form unchanged after IME resolution", id, formIdentity())
+        assertEquals("Actual IME absent before date controls", "ABSENT", observeIme())
+        marker("actual same cheque form id=$id; IME absent after opening")
+    }
+
+    private fun ensureDateFormReady() {
+        composeRule.waitForIdle()
+        if (observeIme() != "ABSENT") stabilizeOpenedForm()
+        assertEquals("Actual IME absent before date interaction", "ABSENT", observeIme())
+    }
+
     private fun enterField(placeholder: String, value: String, index: Int) {
         val field = formAt(hasText(placeholder) and hasSetTextAction(), "actual cheque field $placeholder", index)
         field.performTextReplacement(value)
@@ -311,6 +335,8 @@ class ChequeDueDateSafetyAndroidTest {
                 assertSheetClosed(); assertEquals(changed, repo.captureManualBackupV4(budgets))
                 marker("actual cheque changed date exact local start only; displayed expected civil-day status")
                 click(revealAt(hasText("+ ثبت یادآور جدید") and hasClickAction(), "actual create cheque", verticalList, 1), "actual create cheque")
+                formAt(hasText("افزودن یادآور چک / قبض"), "actual create sheet", 0)
+                stabilizeOpenedForm()
                 formAt(hasText("افزودن یادآور چک / قبض"), "actual create sheet", 0)
                 enterField("عنوان (مثلاً چک صیادی یا قبض برق)", "Fixture new cheque", 1)
                 enterField("مبلغ (تومان)", "9876", 2)
