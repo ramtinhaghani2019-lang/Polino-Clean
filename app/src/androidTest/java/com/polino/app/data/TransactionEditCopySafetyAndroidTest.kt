@@ -170,6 +170,107 @@ class TransactionEditCopySafetyAndroidTest {
             return node.assertIsDisplayed()
         }catch(e:Throwable){throw AssertionError(diagnostics(label),e)}
     }
+    // Date labels also occur in the Home chart. Only the actual edit dialog
+    // may satisfy the date assertion or receive an edit-calendar click.
+    private fun actualEditDateControl(label:String,clickable:Boolean):SemanticsNodeInteraction {
+        val dialogScope=hasAnyAncestor(isDialog())
+        val matcher=dialogScope and hasText(label) and
+            (if(clickable)hasClickAction() else SemanticsMatcher.keyIsDefined(SemanticsProperties.Text))
+        try {
+            composeRule.waitForIdle()
+            composeRule.waitUntil(15000){composeRule.onAllNodes(matcher).fetchSemanticsNodes().size==1}
+            val node=composeRule.onNode(matcher).assertExists()
+            if(runCatching{node.assertIsDisplayed()}.isFailure) {
+                val scroll=SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollBy) and
+                    SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and dialogScope
+                val containers=composeRule.onAllNodes(scroll,useUnmergedTree=true).fetchSemanticsNodes()
+                assertEquals("Unique actual edit dialog vertical scroller",1,containers.size)
+                val scrollerId=containers.single().id
+                val targetId=node.fetchSemanticsNode().id
+                val initialAxis=containers.single().config[SemanticsProperties.VerticalScrollAxisRange]
+                val max=initialAxis.maxValue()
+                var previous=initialAxis.value()
+                repeat(2) { attempt ->
+                    val live=composeRule.onAllNodes(scroll,useUnmergedTree=true).fetchSemanticsNodes()
+                    assertEquals(1,live.size);assertEquals(scrollerId,live.single().id)
+                    assertEquals(targetId,node.fetchSemanticsNode().id)
+                    val axis=live.single().config[SemanticsProperties.VerticalScrollAxisRange]
+                    val start=axis.value()
+                    assertTrue("Measured bounded forward edit-date scroll",
+                        start.isFinite()&&max.isFinite()&&!axis.reverseScrolling&&axis.maxValue()==max&&
+                        start>=previous&&max-start>0f&&max-start<=2000f)
+                    marker("actual edit date clipped $label; scroll attempt=${attempt+1} range=$start/$max")
+                    composeRule.onNode(scroll,useUnmergedTree=true).assertIsDisplayed()
+                        .performSemanticsAction(SemanticsActions.ScrollBy){action->assertTrue(action(0f,max-start))}
+                    composeRule.waitForIdle()
+                    var observed=start
+                    var displayed=false
+                    try {
+                        composeRule.waitUntil(2500) {
+                            val now=composeRule.onAllNodes(scroll,useUnmergedTree=true).fetchSemanticsNodes()
+                            assertEquals(1,now.size);assertEquals(scrollerId,now.single().id)
+                            val a=now.single().config[SemanticsProperties.VerticalScrollAxisRange]
+                            observed=a.value()
+                            assertTrue(observed.isFinite()&&a.maxValue()==max&&!a.reverseScrolling&&observed>=start&&observed<=max)
+                            assertEquals(targetId,node.fetchSemanticsNode().id)
+                            displayed=runCatching{node.assertIsDisplayed()}.isSuccess
+                            displayed
+                        }
+                    }catch(_:ComposeTimeoutException){}
+                    marker("actual edit date post-scroll label=$label range=$observed/$max displayed=$displayed")
+                    if(displayed)return node.assertIsDisplayed()
+                    assertTrue("Measured partial positive progress only",observed>start&&observed<max)
+                    previous=observed
+                }
+            }
+            return node.assertIsDisplayed()
+        }catch(e:Throwable){throw AssertionError(diagnostics("actual edit dialog $label"),e)}
+    }
+    private fun requireEditDate(label:String) {
+        actualEditDateControl(label,false)
+    }
+    private fun openEditCalendar() {
+        actualEditDateControl("تغییر تاریخ",true).assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        marker("actual scoped edit calendar click")
+    }
+    private fun dismissObservedDateStageIme(waitForAppearance:Boolean=false) {
+        if(waitForAppearance&&observeIme()!="VISIBLE") {
+            try{composeRule.waitUntil(5000){observeIme()=="VISIBLE"}}catch(_:ComposeTimeoutException){}
+        }
+        var ime=observeIme()
+        if(ime=="UNKNOWN")composeRule.waitUntil(5000){ime=observeIme();ime!="UNKNOWN"}
+        if(ime=="VISIBLE") {
+            marker("actual visible IME; single Back before date stage")
+            assertTrue(device().pressKeyCode(android.view.KeyEvent.KEYCODE_BACK))
+            composeRule.waitUntil(10000){observeIme()=="ABSENT"}
+        }else assertEquals("ABSENT",ime)
+        composeRule.waitForIdle()
+    }
+    private fun openHistoryDateThroughSearch(row:TransactionEntity) {
+        denyFixturePermissions()
+        locate(hasContentDescription("لوگوی پولینو"),"لوگوی پولینو")
+        tap("مشاهده همه ›")
+        requireText("تراکنش‌ها")
+        val label="جستجو در عنوان، یادداشت و فروشگاه"
+        val field=hasText(label) and hasSetTextAction()
+        locate(field,label).performTextReplacement(row.title)
+        composeRule.waitUntil(12000){
+            val matches=composeRule.onAllNodes(field).fetchSemanticsNodes()
+            matches.size==1&&matches.single().config.getOrNull(SemanticsProperties.EditableText)?.text==row.title
+        }
+        dismissObservedDateStageIme(true)
+        requireText("تراکنش‌ها")
+        assertEquals(row.title,locate(field,label).fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text)
+        // Search gives a visible unique actual row; do not ask an arbitrary
+        // lazy scroller to discover a currently uncomposed fifth row.
+        val rowMatcher=hasText(row.title) and hasClickAction() and !hasSetTextAction()
+        composeRule.waitUntil(12000){composeRule.onAllNodes(rowMatcher).fetchSemanticsNodes().size==1}
+        composeRule.onNode(rowMatcher).assertIsDisplayed().assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        requireText("ویرایش تراکنش")
+        marker("actual History search found exact visible row; opened edit")
+    }
     private fun requireText(label:String)=locate(hasText(label),label)
     private fun tap(label:String) {
         val node=locate(hasText(label) and hasClickAction(),label).assertIsEnabled()
@@ -350,17 +451,20 @@ class TransactionEditCopySafetyAndroidTest {
                 openHome(source)
                 val before=repository.captureManualBackupV4(budgets);assertValid(before)
                 val initialDateLabel="تاریخ: ${JalaliDate.formatJalali(source.dateMillis)}"
-                requireText(initialDateLabel)
-                tap("تغییر تاریخ")
+                dismissObservedDateStageIme()
+                requireText("ویرایش تراکنش")
+                requireEditDate(initialDateLabel)
+                assertEquals(before,repository.captureManualBackupV4(budgets))
+                openEditCalendar()
                 calendar.assertSelected(initialDay)
                 calendar.selectOther(ManualCalendarActualControls.otherDayInMonth(initialDay))
                 calendar.finish(false)
-                requireText(initialDateLabel)
+                requireEditDate(initialDateLabel)
                 assertEquals(before,repository.captureManualBackupV4(budgets))
-                tap("تغییر تاریخ")
+                openEditCalendar()
                 calendar.assertSelected(initialDay)
                 calendar.finish(true)
-                requireText(initialDateLabel)
+                requireEditDate(initialDateLabel)
                 assertEquals(before,repository.captureManualBackupV4(budgets))
                 assertEquals(calendarZone,ZoneId.systemDefault())
                 setTitle(edited.title)
@@ -407,17 +511,28 @@ class TransactionEditCopySafetyAndroidTest {
                     transactions=rapidPrimary.transactions.filterNot{it.id==newRapid.single().id}))))
                 assertValid(rapid)
                 marker("rapid two actual copy events produce exactly one fresh row; prior ledger unchanged")
-                // Separate actual History edit after the original copy/rapid assertions.
-                tap(sentinel.title);requireText("ویرایش تراکنش")
+            }
+            // Reopen the actual History page in a fresh activity after every
+            // original copy/rapid assertion. Actual search selects the row;
+            // the ledger itself is untouched between stages.
+            ActivityScenario.launch(MainActivity::class.java).use {
                 val historyBefore=repository.captureManualBackupV4(budgets)
+                assertValid(historyBefore)
+                assertEquals(sentinel,row(historyBefore,sentinel.id))
+                openHistoryDateThroughSearch(sentinel)
+                assertEquals(historyBefore,repository.captureManualBackupV4(budgets))
                 val storedDay=Instant.ofEpochMilli(sentinel.dateMillis).atZone(calendarZone).toLocalDate()
                 val chosenDay=ManualCalendarActualControls.otherDayInMonth(storedDay)
                 val chosenMillis=chosenDay.atStartOfDay(calendarZone).toInstant().toEpochMilli()
-                tap("تغییر تاریخ")
+                dismissObservedDateStageIme()
+                requireText("ویرایش تراکنش")
+                requireEditDate("تاریخ: ${JalaliDate.formatJalali(sentinel.dateMillis)}")
+                assertEquals(historyBefore,repository.captureManualBackupV4(budgets))
+                openEditCalendar()
                 calendar.assertSelected(storedDay)
                 calendar.selectOther(chosenDay)
                 calendar.finish(true)
-                requireText("تاریخ: ${JalaliDate.formatJalali(chosenMillis)}")
+                requireEditDate("تاریخ: ${JalaliDate.formatJalali(chosenMillis)}")
                 assertEquals(historyBefore,repository.captureManualBackupV4(budgets))
                 assertEquals(calendarZone,ZoneId.systemDefault())
                 tap("ذخیره");awaitTerminal("actual History calendar change")
