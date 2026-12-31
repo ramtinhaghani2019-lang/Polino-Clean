@@ -203,9 +203,13 @@ internal class TransactionRepository(context: Context) {
     suspend fun addAccountSmsSender(accountId: String, sender: String): Boolean {
         val trimmed = sender.trim()
         if (trimmed.isEmpty()) return false
-        if (accountDao.getAll().none { it.id == accountId }) return false
-        accountSmsSenderDao.upsert(AccountSmsSenderEntity(accountId, trimmed))
-        return true
+        return database.withTransaction {
+            if (accountDao.getAll().none { it.id == accountId }) return@withTransaction false
+            // One primary write transaction serializes existence and link creation
+            // against reviewed empty-account deletion.
+            accountSmsSenderDao.upsert(AccountSmsSenderEntity(accountId, trimmed))
+            true
+        }
     }
 
     /** قطع اتصال یک سرشماره از یک حساب. */
