@@ -6,6 +6,9 @@ import com.polino.app.data.InstallmentEntity
 import com.polino.app.data.NoteEntity
 import com.polino.app.data.PlanEntity
 import com.polino.app.data.TaskEntity
+import java.time.ZoneOffset
+import java.time.ZoneId
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -102,7 +105,7 @@ class GoalsHubSubtitleTest {
 
     @Test
     fun reminders_emptyIsZeroCount() {
-        assertEquals("۰ سررسید", remindersHubSubtitle(emptyList(), emptyList(), noon))
+        assertEquals("۰ سررسید", remindersHubSubtitle(emptyList(), emptyList(), noon, ZoneOffset.UTC))
     }
 
     @Test
@@ -118,13 +121,13 @@ class GoalsHubSubtitleTest {
             installment("i2", 3),
             installment("i3", 0)
         )
-        assertEquals("۳ سررسید", remindersHubSubtitle(cheques, installments, noon))
+        assertEquals("۳ سررسید", remindersHubSubtitle(cheques, installments, noon, ZoneOffset.UTC))
     }
 
     @Test
     fun reminders_overdueWithoutDueTodayShowsOpenCount() {
         val cheques = listOf(cheque("a", startOfDay - 86_400_000L))
-        assertEquals("۱ سررسید", remindersHubSubtitle(cheques, emptyList(), noon))
+        assertEquals("۱ سررسید", remindersHubSubtitle(cheques, emptyList(), noon, ZoneOffset.UTC))
     }
 
     @Test
@@ -133,18 +136,31 @@ class GoalsHubSubtitleTest {
             cheque("a", noon),
             cheque("b", startOfDay + 86_400_000L)
         )
-        assertEquals("۱ یادآور برای امروز", remindersHubSubtitle(cheques, emptyList(), noon))
+        assertEquals("۱ یادآور برای امروز", remindersHubSubtitle(cheques, emptyList(), noon, ZoneOffset.UTC))
     }
 
     @Test
     fun reminders_twoDueToday() {
         val cheques = listOf(cheque("a", startOfDay), cheque("b", noon))
-        assertEquals("۲ یادآور برای امروز", remindersHubSubtitle(cheques, emptyList(), noon))
+        assertEquals("۲ یادآور برای امروز", remindersHubSubtitle(cheques, emptyList(), noon, ZoneOffset.UTC))
     }
 
     @Test
     fun reminders_settledChequeDueTodayDoesNotCount() {
         val cheques = listOf(cheque("a", noon, settled = true))
-        assertEquals("۰ سررسید", remindersHubSubtitle(cheques, emptyList(), noon))
+        assertEquals("۰ سررسید", remindersHubSubtitle(cheques, emptyList(), noon, ZoneOffset.UTC))
+    }
+
+    @Test
+    fun remindersLocalMidnightCountsOnlyUnsettledDisplayedToday() {
+        val zone = ZoneId.of("Asia/Tehran")
+        val day = LocalDate.of(2027, 1, 1)
+        val start = day.atStartOfDay(zone).toInstant().toEpochMilli()
+        val now = start + 1_800_000L
+        val later = day.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val rows = listOf(cheque("today-local", start), cheque("today-legacy", later),
+            cheque("yesterday", start - 1), cheque("settled", start, settled = true),
+            cheque("tomorrow", day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()))
+        assertEquals("۲ یادآور برای امروز", remindersHubSubtitle(rows, emptyList(), now, zone))
     }
 }

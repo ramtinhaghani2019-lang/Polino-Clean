@@ -25,7 +25,8 @@ internal fun ManualTransactionDateDialog(
     originalMillis: Long,
     enabled: Boolean,
     onConfirmed: (Long) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    calendarTestTag: String = "manual-transaction-calendar"
 ) {
     val original = remember { originalMillis }
     val zone = remember { ZoneId.systemDefault() }
@@ -47,7 +48,7 @@ internal fun ManualTransactionDateDialog(
     var zoneChanged by remember { mutableStateOf(false) }
     DatePickerDialog(
         onDismissRequest = onDismiss,
-        modifier = Modifier.testTag("manual-transaction-calendar"),
+        modifier = Modifier.testTag(calendarTestTag),
         confirmButton = {
             TextButton(
                 enabled = enabled && chosen != null && !zoneChanged,

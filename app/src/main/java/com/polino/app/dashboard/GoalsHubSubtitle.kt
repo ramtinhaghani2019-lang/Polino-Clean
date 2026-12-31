@@ -7,6 +7,7 @@ import com.polino.app.data.NoteEntity
 import com.polino.app.data.PlanEntity
 import com.polino.app.data.TaskEntity
 import com.polino.app.data.isGoalCompleted
+import java.time.ZoneId
 
 /**
  * زیرنویس‌های پویای کاشی‌های هاب اهداف (مرحله ۱۰۷، تصمیم کاربر ۲۰۲۶-۱۱-۰۵،
@@ -49,10 +50,11 @@ internal fun notesHubSubtitle(notes: List<NoteEntity>): String =
 internal fun remindersHubSubtitle(
     cheques: List<ChequeReminderEntity>,
     installments: List<InstallmentEntity>,
-    nowMillis: Long
+    nowMillis: Long,
+    zone: ZoneId = ZoneId.systemDefault()
 ): String {
     val dueToday = cheques.count {
-        chequeDueStatus(it.dueMillis, nowMillis, it.settled) == ChequeDueStatus.DUE_TODAY
+        chequeDueStatus(it.dueMillis, nowMillis, it.settled, zone) == ChequeDueStatus.DUE_TODAY
     }
     if (dueToday > 0) return "${persianNumber(dueToday)} یادآور برای امروز"
     val open = hubReminderCount(installments.count { it.paidCount < it.monthCount }, cheques)

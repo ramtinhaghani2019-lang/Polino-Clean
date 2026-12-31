@@ -1,6 +1,7 @@
 package com.polino.app.data
 
 import java.math.BigInteger
+import java.time.ZoneId
 
 import androidx.room.Dao
 import androidx.room.Entity
@@ -40,10 +41,14 @@ internal interface ChequeReminderDao {
  * یادآور تسویه‌نشده‌ای که سررسیدش از امروز گذشته است؛ سررسیدِ امروز
  * هنوز سررسیدگذشته نیست، چون سررسید تاریخ است نه ساعت.
  */
-internal fun isChequeReminderOverdue(dueMillis: Long, nowMillis: Long, settled: Boolean): Boolean {
+internal fun isChequeReminderOverdue(
+    dueMillis: Long,
+    nowMillis: Long,
+    settled: Boolean,
+    zone: ZoneId = ZoneId.systemDefault()
+): Boolean {
     if (settled) return false
-    val startOfToday = nowMillis - Math.floorMod(nowMillis, 86_400_000L)
-    return dueMillis < startOfToday
+    return ChequeCivilDays.compare(dueMillis, nowMillis, zone) < 0
 }
 
 /** جمع مبلغ یادآورهای باز (تسویه‌نشده). */

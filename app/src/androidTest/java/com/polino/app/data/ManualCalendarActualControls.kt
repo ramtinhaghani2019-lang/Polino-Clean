@@ -13,9 +13,10 @@ import java.util.Locale
 internal class ManualCalendarActualControls(
     private val locale: Locale,
     private val locate: (SemanticsMatcher, String) -> SemanticsNodeInteraction,
+    private val calendarTestTag: String = "manual-transaction-calendar",
     private val waitForIdle: () -> Unit
 ) {
-    private val scope = hasAnyAncestor(hasTestTag("manual-transaction-calendar"))
+    private val scope = hasAnyAncestor(hasTestTag(calendarTestTag))
     private val formatter = DatePickerDefaults.dateFormatter()
     private fun dayMatcher(day: LocalDate): SemanticsMatcher {
         val utc = day.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()

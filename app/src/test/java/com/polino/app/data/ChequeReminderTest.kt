@@ -1,5 +1,6 @@
 package com.polino.app.data
 
+import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -9,10 +10,10 @@ class ChequeReminderTest {
     fun overdue_onlyBeforeToday() {
         val day = 86_400_000L
         val now = 5 * day + 12_000L
-        assertEquals(true, isChequeReminderOverdue(4 * day, now, false))
-        assertEquals(false, isChequeReminderOverdue(5 * day, now, false))
-        assertEquals(false, isChequeReminderOverdue(6 * day, now, false))
-        assertEquals(false, isChequeReminderOverdue(4 * day, now, true))
+        assertEquals(true, isChequeReminderOverdue(4 * day, now, false, ZoneOffset.UTC))
+        assertEquals(false, isChequeReminderOverdue(5 * day, now, false, ZoneOffset.UTC))
+        assertEquals(false, isChequeReminderOverdue(6 * day, now, false, ZoneOffset.UTC))
+        assertEquals(false, isChequeReminderOverdue(4 * day, now, true, ZoneOffset.UTC))
     }
 
     @Test

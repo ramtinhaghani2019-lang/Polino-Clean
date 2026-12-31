@@ -1,5 +1,8 @@
 package com.polino.app.dashboard
 
+import com.polino.app.data.ChequeCivilDays
+import java.time.ZoneId
+
 /**
  * وضعیت سررسید یک یادآور چک/قبض نسبت به امروز؛ سررسیدِ امروز هنوز
  * سررسیدگذشته نیست، چون سررسید تاریخ است نه ساعت (همان قرارداد
@@ -13,12 +16,16 @@ internal enum class ChequeDueStatus {
 }
 
 /** وضعیت سررسید یادآور؛ ورودی‌ها فقط عددند تا در تست JVM هم اجرا شود. */
-internal fun chequeDueStatus(dueMillis: Long, nowMillis: Long, settled: Boolean): ChequeDueStatus {
+internal fun chequeDueStatus(
+    dueMillis: Long,
+    nowMillis: Long,
+    settled: Boolean,
+    zone: ZoneId = ZoneId.systemDefault()
+): ChequeDueStatus {
     if (settled) return ChequeDueStatus.SETTLED
-    val startOfToday = nowMillis - Math.floorMod(nowMillis, 86_400_000L)
-    return when {
-        dueMillis < startOfToday -> ChequeDueStatus.OVERDUE
-        dueMillis < startOfToday + 86_400_000L -> ChequeDueStatus.DUE_TODAY
+    return when (ChequeCivilDays.compare(dueMillis, nowMillis, zone)) {
+        -1 -> ChequeDueStatus.OVERDUE
+        0 -> ChequeDueStatus.DUE_TODAY
         else -> ChequeDueStatus.UPCOMING
     }
 }
