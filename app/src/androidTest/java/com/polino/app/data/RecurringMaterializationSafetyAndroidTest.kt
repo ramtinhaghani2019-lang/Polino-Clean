@@ -416,8 +416,17 @@ class RecurringMaterializationSafetyAndroidTest {
                 assertEquals(before,mid.copy(legacy=mid.legacy.copy(primary=primary.copy(
                     transactions=primary.transactions.filter{it.id in originalIds},
                     recurring=primary.recurring.map{if(it.id==due.id)due else it}))))
-                requireActualText("مدیریت حساب")
-                composeRule.onAllNodes(hasText("مدیریت حساب"))[0].assertIsDisplayed().performClick()
+                marker("actual Home displayed exact balance -1323 and raw future rule untouched; sameMonthFuture=$sameMonthFuture")
+                // Both R02 native runs stayed on Home after the quick-tile tap.
+                // Use the actual persistent Management bottom navigation tab:
+                // exact matching label + click action; visible, enabled, unique.
+                val managementTab=hasText("مدیریت") and hasClickAction()
+                composeRule.waitUntil(8000){composeRule.onAllNodes(managementTab).fetchSemanticsNodes().size==1}
+                val tab=composeRule.onNode(managementTab)
+                tab.assertIsDisplayed().assertIsEnabled().assertIsNotSelected().performClick()
+                composeRule.waitForIdle()
+                composeRule.onNode(managementTab).assertIsSelected()
+                requireActualText("مدیریت مالی")
                 requireActualText("مجموع مانده نقدی")
                 requireActualText(money(-1323L))
                 assertEquals(mid,repository.captureManualBackupV4(budgets))
