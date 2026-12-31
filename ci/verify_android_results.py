@@ -66,6 +66,9 @@ EXPECTED = {
         "actualLateMarkerFailureRollsBackThenFreshHomeDoesNotDuplicate",
         "actualNormalRecurringHomeAppliesEachDueMonthExactlyOnce",
         "physicalRecurringBatchRollbackConcurrentClaimsBoundedCalendarAndStaleReferences",
+        "physicalExplicitDueDayKeepsEarlyLedgerAndMarkerExact",
+        "physicalMultipleDueDaysSeparateAccountsAndRunCap",
+        "actualHomeAndManagementExcludeNotYetDueRuleFromBalance",
         "actualMissingRecurringReferencesNeverBootstrapAndBlockBatch",
     ),
     "AccountWriterSafetyAndroidTest": (

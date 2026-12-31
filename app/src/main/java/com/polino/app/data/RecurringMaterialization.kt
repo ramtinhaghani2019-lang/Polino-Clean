@@ -28,10 +28,10 @@ private data class DueRecurringRule(val rule:RecurringEntity,val months:List<Rec
  * ABORT insertion path; production uses a fresh UUID. */
 internal suspend fun materializeRecurringStartup(
     database:PolinoDatabase,
-    currentYearMonth:String,
+    asOf:RecurringAsOf,
     nextId:()->String={UUID.randomUUID().toString()}
 ):RecurringMaterializationResult {
-    if(parseRecurringMonth(currentYearMonth)==null)
+    if(!asOf.isValid())
         return RecurringMaterializationResult.Blocked(RecurringMaterializationBlock.INVALID_CALENDAR)
     return try {
         database.withTransaction {
@@ -42,11 +42,14 @@ internal suspend fun materializeRecurringStartup(
             val planned=mutableListOf<DueRecurringRule>()
             var total=0
             for(rule in active) {
-                val months=when(val calendar=checkedRecurringDueMonths(rule.startYearMonth,rule.lastAppliedYearMonth,currentYearMonth)) {
+                val months=when(val calendar=checkedRecurringDueMonthsOnDate(rule.startYearMonth,rule.lastAppliedYearMonth,asOf,rule.dayOfMonth)) {
                     is RecurringDuePlan.Ready -> calendar.months
                     is RecurringDuePlan.Blocked -> return@withTransaction RecurringMaterializationResult.Blocked(
-                        if(calendar.issue==RecurringCalendarIssue.TOO_MANY_MONTHS)RecurringMaterializationBlock.TOO_MANY_MONTHS
-                        else RecurringMaterializationBlock.INVALID_CALENDAR)
+                        when(calendar.issue) {
+                            RecurringCalendarIssue.TOO_MANY_MONTHS -> RecurringMaterializationBlock.TOO_MANY_MONTHS
+                            RecurringCalendarIssue.INVALID_RULE_DAY -> RecurringMaterializationBlock.INVALID_RULE
+                            else -> RecurringMaterializationBlock.INVALID_CALENDAR
+                        })
                 }
                 // A valid not-yet-due or fully applied rule is unchanged.
                 if(months.isEmpty())continue
@@ -70,7 +73,7 @@ internal suspend fun materializeRecurringStartup(
                     check(id.isNotBlank())
                     database.transactionDao().insertPayment(TransactionEntity(
                         id,rule.title,rule.amount,rule.income,rule.category,
-                        JalaliDate.jalaliToMillis(month.year,month.month,day),
+                        JalaliDate.jalaliToLocalDate(month.year,month.month,day).atStartOfDay(asOf.zone).toInstant().toEpochMilli(),
                         rule.accountId,"",""))
                 }
                 check(dao.updateMaterializedRule(rule.copy(lastAppliedYearMonth=months.last().canonical))==1)

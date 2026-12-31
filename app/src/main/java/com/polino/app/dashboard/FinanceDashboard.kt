@@ -114,6 +114,7 @@ import com.polino.app.data.BudgetRepository
 import com.polino.app.data.CategoryEntity
 import com.polino.app.data.MoneyTransaction
 import com.polino.app.data.RecurringMaterializationResult
+import com.polino.app.data.RecurringAsOf
 import com.polino.app.data.TransactionRepository
 import com.polino.app.data.ManualEntryChoices
 import com.polino.app.data.ReviewedTransactionKind
@@ -256,8 +257,8 @@ fun FinanceDashboard(
             categories=rawChoices.categories
             // Read current active rules, create all due rows and advance all
             // markers atomically. Invalid due rules block the entire batch.
-            val currentYm = JalaliDate.currentJalaliYearMonth()
-            when (val result=repository.materializeDueRecurring(currentYm)) {
+            val asOf = RecurringAsOf.capture()
+            when (val result=repository.materializeDueRecurring(asOf)) {
                 is RecurringMaterializationResult.Applied -> {
                     if(result.count>0) transactions=repository.getAll()
                     if(transactions.isEmpty() && repository.getRecurring().isEmpty()) {
