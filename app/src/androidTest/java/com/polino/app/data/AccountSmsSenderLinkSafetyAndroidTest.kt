@@ -15,7 +15,7 @@ import org.junit.runner.RunWith
 /** Fresh disposable primary+budget DB, no real SMS, permissions, or user records. */
 @RunWith(AndroidJUnit4::class)
 class AccountSmsSenderLinkSafetyAndroidTest {
-    @Test fun physicalSenderLinkAndReviewedAccountDeleteAreAtomic()=runBlocking {
+    @Test fun physicalSenderLinkAndReviewedAccountDeleteAreAtomic(): Unit = runBlocking<Unit> {
         assertTrue("Disposable debug emulator required",BuildConfig.DEBUG&&android.os.Build.HARDWARE in setOf("ranchu","goldfish"))
         val context=ApplicationProvider.getApplicationContext<Context>()
         val fixture=Room.databaseBuilder(context,PolinoDatabase::class.java,"polino_db").build()
